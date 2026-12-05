@@ -1,0 +1,93 @@
+cmake_minimum_required(VERSION 3.16)
+project(pgaslite VERSION 0.1.0 LANGUAGES CXX)
+
+option(PGASLITE_BUILD_TESTS "Build pgaslite tests" ON)
+option(PGASLITE_BUILD_EXAMPLES "Build pgaslite examples" ON)
+
+find_package(Protobuf CONFIG REQUIRED)
+find_package(gRPC CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+
+set(PGASLITE_PROTO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/proto")
+set(PGASLITE_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(PGASLITE_PROTO "${PGASLITE_PROTO_DIR}/region.proto")
+set(PGASLITE_PROTO_SOURCES
+    "${PGASLITE_GENERATED_DIR}/region.pb.cc"
+    "${PGASLITE_GENERATED_DIR}/region.grpc.pb.cc"
+)
+set(PGASLITE_PROTO_HEADERS
+    "${PGASLITE_GENERATED_DIR}/region.pb.h"
+    "${PGASLITE_GENERATED_DIR}/region.grpc.pb.h"
+)
+
+add_custom_command(
+    OUTPUT ${PGASLITE_PROTO_SOURCES} ${PGASLITE_PROTO_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PGASLITE_GENERATED_DIR}"
+    COMMAND $<TARGET_FILE:protobuf::protoc>
+        "--proto_path=${PGASLITE_PROTO_DIR}"
+        "--cpp_out=${PGASLITE_GENERATED_DIR}"
+        "--grpc_out=${PGASLITE_GENERATED_DIR}"
+        "--plugin=protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin>"
+        "${PGASLITE_PROTO}"
+    DEPENDS
+        "${PGASLITE_PROTO}"
+        protobuf::protoc
+        gRPC::grpc_cpp_plugin
+    VERBATIM
+)
+
+add_library(pgaslite
+    src/pgas.cpp
+    ${PGASLITE_PROTO_SOURCES}
+    ${PGASLITE_PROTO_HEADERS}
+)
+add_library(pgaslite::pgaslite ALIAS pgaslite)
+target_include_directories(pgaslite
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        "${PGASLITE_GENERATED_DIR}"
+)
+target_compile_features(pgaslite PUBLIC cxx_std_17)
+target_link_libraries(pgaslite
+    PRIVATE
+        gRPC::grpc++
+        protobuf::libprotobuf
+        Threads::Threads
+)
+
+if(WIN32)
+    set_target_properties(pgaslite PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+endif()
+
+if(PGASLITE_BUILD_TESTS)
+    enable_testing()
+    add_executable(pgaslite_tests tests/pgas_tests.cpp)
+    target_link_libraries(pgaslite_tests PRIVATE pgaslite::pgaslite)
+    add_test(NAME pgaslite_tests COMMAND pgaslite_tests)
+endif()
+
+if(PGASLITE_BUILD_EXAMPLES)
+    add_executable(pgaslite_example examples/basic.cpp)
+    target_link_libraries(pgaslite_example PRIVATE pgaslite::pgaslite)
+
+    add_executable(pgaslite_owner examples/owner.cpp)
+    target_link_libraries(pgaslite_owner PRIVATE pgaslite::pgaslite)
+
+    add_executable(pgaslite_client examples/client.cpp)
+    target_link_libraries(pgaslite_client PRIVATE pgaslite::pgaslite)
+endif()
+
+include(GNUInstallDirs)
+install(TARGETS pgaslite EXPORT pgasliteTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT pgasliteTargets
+    FILE pgasliteTargets.cmake
+    NAMESPACE pgaslite::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/pgaslite
+)

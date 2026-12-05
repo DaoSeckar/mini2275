@@ -1,0 +1,10 @@
+/build/
+/cmake-build-*/
+
+*.exe
+*.dll
+*.a
+*.lib
+*.o
+*.obj
+*.pdb

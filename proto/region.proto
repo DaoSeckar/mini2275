@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package pgaslite.rpc;
+
+service RegionService {
+  rpc Put(PutRequest) returns (PutReply);
+  rpc Get(GetRequest) returns (GetReply);
+}
+
+message PutRequest {
+  string region = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+}
+
+message PutReply {}
+
+message GetRequest {
+  string region = 1;
+  uint64 offset = 2;
+  uint64 size = 3;
+}
+
+message GetReply {
+  bytes data = 1;
+}
