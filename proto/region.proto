@@ -5,6 +5,8 @@ package pgaslite.rpc;
 service RegionService {
   rpc Put(PutRequest) returns (PutReply);
   rpc Get(GetRequest) returns (GetReply);
+  rpc Exchange(ReplicaRequest) returns (ReplicaResponse);
+  rpc Join(JoinRequest) returns (JoinReply);
 }
 
 message PutRequest {
@@ -23,4 +25,70 @@ message GetRequest {
 
 message GetReply {
   bytes data = 1;
+}
+
+enum ReplicaOperation {
+  REPLICA_OPERATION_UNSPECIFIED = 0;
+  REPLICA_OPERATION_CREATE = 1;
+  REPLICA_OPERATION_QUERY = 2;
+  REPLICA_OPERATION_PREPARE = 3;
+  REPLICA_OPERATION_ACCEPT = 4;
+  REPLICA_OPERATION_REPAIR = 5;
+  REPLICA_OPERATION_RELEASE = 6;
+}
+
+message Version {
+  uint64 counter = 1;
+  string writer_id = 2;
+}
+
+message ReplicaRequest {
+  string request_id = 1;
+  string source_process_id = 2;
+  string block_id = 3;
+  ReplicaOperation operation = 4;
+  uint64 offset = 5;
+  uint64 size = 6;
+  uint64 block_size = 7;
+  bytes data = 8;
+  Version version = 9;
+  bool expected_version_present = 10;
+  Version expected_version = 11;
+  uint32 timeout_ms = 12;
+}
+
+message ReplicaResponse {
+  enum Status {
+    STATUS_OK = 0;
+    STATUS_INVALID_REQUEST = 1;
+    STATUS_BLOCK_NOT_FOUND = 2;
+    STATUS_VERSION_CONFLICT = 3;
+    STATUS_REQUEST_TIMEOUT = 4;
+    STATUS_SHUTTING_DOWN = 5;
+    STATUS_TRANSPORT_ERROR = 6;
+  }
+
+  Status status = 1;
+  string message = 2;
+  Version version = 3;
+  bool promised = 4;
+  bytes data = 5;
+}
+
+message JoinRequest {
+  string process_id = 1;
+  string host = 2;
+  uint32 port = 3;
+}
+
+message JoinReply {
+  ReplicaResponse.Status status = 1;
+  string message = 2;
+  repeated Peer peers = 3;
+}
+
+message Peer {
+  string process_id = 1;
+  string host = 2;
+  uint32 port = 3;
 }

@@ -1,97 +1,35 @@
 # pgaslite
 
-`pgaslite` is a small C++17 experiment in cross-process, cross-host memory
-regions. A process creates named byte regions; another process can read or
-write a bounded range using the owner's network endpoint. Communication uses
-gRPC with Protocol Buffers; the owner handles each RPC, so this is not
-one-sided PGAS.
+`pgaslite` is a C++17 experiment in cross-process memory access using gRPC and
+Protocol Buffers. It is not one-sided PGAS: the receiving process handles
+each RPC.
 
-## Semantics and limits
+## Current scope
 
-- `put` returns after the remote owner has applied the bytes and acknowledged
-  the operation. It is not fire-and-forget.
-- `get` reads the owner's current region contents.
-- Each transfer is applied atomically relative to other transfers at that
-  owner. Concurrent overlapping writes have no defined ordering, and multiple
-  calls do not form a transaction.
-- Regions are zero-initialized, owned by one process, and addressed by name
-  plus byte offset. Native pointers and language objects are never sent.
-- Regions are process-local and are not replicated. A peer failure makes its
-  regions unavailable; this version does not provide consensus, recovery,
-  discovery, encryption, or authentication.
-- Each transfer is between 1 byte and 64 MiB. Region names are limited to
-  1024 bytes. Out-of-range access is reported as an exception.
-- The protobuf service validates region names, transfer sizes, and memory
-  bounds on the owner.
+The project contains an initial gRPC peer transport with bootstrap membership,
+per-block serialized replica workers, Lamport-versioned prepare/accept
+operations, request deduplication, and read repair. A small peer demo writes
+to and reads from two replicas.
 
-## Dependencies, build, and automated tests
+This is not yet a complete PGAS runtime. Fixed replica-set placement, quorum
+coordination, a public quorum read/write/CAS API, automatic read repair, and
+failure recovery remain future integration work. The original owner/client
+example is a separate single-owner RPC smoke test.
 
-Requires a C++17 compiler, CMake 3.16+, gRPC C++ and Protocol Buffers C++
-development packages with CMake package config files. CMake runs `protoc` and
-the gRPC C++ plugin to generate the service code.
+## Build and tests
 
-On Windows with MSYS2, install the UCRT64 packages from an **MSYS2 UCRT64**
-terminal:
+Requires a C++17 compiler, CMake, gRPC C++, and Protocol Buffers. CMake invokes
+`protoc` and `grpc_cpp_plugin` to generate the service code.
 
-```bash
-pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-grpc mingw-w64-ucrt-x86_64-protobuf
-```
+In VS Code, select the MSYS2 UCRT64 compiler kit, build the `all` target, then
+run **CMake: Run Tests**. The tests are `pgaslite_tests` and
+`pgaslite_transport_tests`; they run on loopback.
 
-Open the repository in VS Code from that environment, or ensure CMake Tools is
-using the MSYS2 UCRT64 compiler and CMake installation. Configure and build:
+## Demo
 
-```text
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64
-cmake --build build
-```
+Build the `pgaslite_peer_demo` target. It can run a bootstrap and peer on one
+computer or on two computers on a trusted LAN. The demo manually performs
+replica operations and verifies that the two replicas return matching bytes
+and versions; it does not demonstrate quorum guarantees.
 
-To run the automated test in VS Code, open the CMake sidebar, build the
-`pgaslite_tests` target, then choose **CMake: Run Tests** from the Command
-Palette (or run it from Test Explorer). The `pgaslite_tests` test starts two
-nodes on loopback and checks remote put/get, zero initialization, missing
-regions, bounds errors, duplicate region creation, and zero-length transfers.
-It does not test communication between two physical computers.
-
-## Run the owner and client yourself
-
-The owner and client examples are separate programs. After building, open two
-PowerShell terminals in the repository root. These paths are for the
-single-configuration MinGW Makefiles generator:
-
-```powershell
-# Terminal 1: start the owner and expose its records region
-.\build\pgaslite_owner.exe 127.0.0.1 7400
-```
-
-In the second terminal, run the client:
-
-```powershell
-.\build\pgaslite_client.exe 127.0.0.1 7400
-```
-
-Expected client output:
-
-```text
-Read 4 bytes: 0x10 0x20 0x30 0x40
-```
-
-Press Ctrl+C in terminal 1 to stop the owner.
-
-To test on two computers on the same trusted network, install the same
-dependencies and build on both computers. On the owner computer, find its LAN
-IPv4 address with `ipconfig`, allow inbound TCP port 7400 in its firewall, and
-start the server listening on all interfaces:
-
-```powershell
-.\build\pgaslite_owner.exe 0.0.0.0 7400
-```
-
-On the client computer, replace the example address with the owner's LAN IP:
-
-```powershell
-.\build\pgaslite_client.exe 192.168.1.25 7400
-```
-
-The client should print the four bytes shown above. The gRPC channel currently
-uses insecure credentials; keep this test on a trusted network and do not
-expose the service to the public internet.
+The gRPC channel has no TLS or authentication. Do not expose it to an untrusted network. See the project source and CMake targets for implementation details.

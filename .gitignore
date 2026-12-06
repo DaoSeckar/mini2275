@@ -1,5 +1,6 @@
 /build/
 /cmake-build-*/
+/README2.md
 
 *.exe
 *.dll

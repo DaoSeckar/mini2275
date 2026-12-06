@@ -38,6 +38,7 @@ add_custom_command(
 
 add_library(pgaslite
     src/pgas.cpp
+    src/transport.cpp
     ${PGASLITE_PROTO_SOURCES}
     ${PGASLITE_PROTO_HEADERS}
 )
@@ -66,6 +67,10 @@ if(PGASLITE_BUILD_TESTS)
     add_executable(pgaslite_tests tests/pgas_tests.cpp)
     target_link_libraries(pgaslite_tests PRIVATE pgaslite::pgaslite)
     add_test(NAME pgaslite_tests COMMAND pgaslite_tests)
+
+    add_executable(pgaslite_transport_tests tests/transport_tests.cpp)
+    target_link_libraries(pgaslite_transport_tests PRIVATE pgaslite::pgaslite)
+    add_test(NAME pgaslite_transport_tests COMMAND pgaslite_transport_tests)
 endif()
 
 if(PGASLITE_BUILD_EXAMPLES)
@@ -77,6 +82,9 @@ if(PGASLITE_BUILD_EXAMPLES)
 
     add_executable(pgaslite_client examples/client.cpp)
     target_link_libraries(pgaslite_client PRIVATE pgaslite::pgaslite)
+
+    add_executable(pgaslite_peer_demo examples/peer_demo.cpp)
+    target_link_libraries(pgaslite_peer_demo PRIVATE pgaslite::pgaslite)
 endif()
 
 include(GNUInstallDirs)
