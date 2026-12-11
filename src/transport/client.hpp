@@ -1,0 +1,47 @@
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+namespace pgaslite {
+  enum class TransportErrc {
+    invalid_argument,
+    not_found,
+    out_of_range,
+    unavailable,
+    timeout,
+    other
+  };
+
+  class TransportError : public std::runtime_error {
+    public:
+      TransportError(TransportErrc code, const std::string& message)
+        : std::runtime_error(message), code_(code) {}
+      TransportErrc code() const noexcept { return code_; }
+    private:
+      TransportErrc code_;
+  };
+
+  // Thread-safe. Keeps one channel per endpoint; every call has a deadline.
+  class Client {
+    public:
+      explicit Client(std::chrono::milliseconds timeout = std::chrono::seconds(5));
+      ~Client();
+
+      Client(const Client&) = delete;
+      Client& operator=(const Client&) = delete;
+      Client(Client&&) = delete;
+      Client& operator=(Client&&) = delete;
+
+      void put(const std::string& host, std::uint16_t port, const std::string& block,
+               std::uint64_t offset, const std::string& bytes);
+      std::string get(const std::string& host, std::uint16_t port, const std::string& block,
+                      std::uint64_t offset, std::uint64_t size);
+    private:
+      struct Impl;
+      std::unique_ptr<Impl> impl_;
+  };
+}

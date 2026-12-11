@@ -39,6 +39,10 @@ add_custom_command(
 add_library(pgaslite
     src/pgas.cpp
     src/transport.cpp
+    src/common/net.cpp
+    src/store/heap_store.cpp
+    src/transport/server.cpp
+    src/transport/client.cpp
     ${PGASLITE_PROTO_SOURCES}
     ${PGASLITE_PROTO_HEADERS}
 )
@@ -48,6 +52,7 @@ target_include_directories(pgaslite
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
     PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${PGASLITE_GENERATED_DIR}"
 )
 target_compile_features(pgaslite PUBLIC cxx_std_17)
@@ -62,6 +67,20 @@ if(WIN32)
     set_target_properties(pgaslite PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
+# Tests and demos that use the internal network layer (src/) directly.
+function(pgaslite_use_internals target)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${PGASLITE_GENERATED_DIR}"
+    )
+    target_link_libraries(${target} PRIVATE
+        pgaslite::pgaslite
+        gRPC::grpc++
+        protobuf::libprotobuf
+        Threads::Threads
+    )
+endfunction()
+
 if(PGASLITE_BUILD_TESTS)
     enable_testing()
     add_executable(pgaslite_tests tests/pgas_tests.cpp)
@@ -71,6 +90,10 @@ if(PGASLITE_BUILD_TESTS)
     add_executable(pgaslite_transport_tests tests/transport_tests.cpp)
     target_link_libraries(pgaslite_transport_tests PRIVATE pgaslite::pgaslite)
     add_test(NAME pgaslite_transport_tests COMMAND pgaslite_transport_tests)
+
+    add_executable(pgaslite_network_tests tests/network_tests.cpp)
+    pgaslite_use_internals(pgaslite_network_tests)
+    add_test(NAME pgaslite_network_tests COMMAND pgaslite_network_tests)
 endif()
 
 if(PGASLITE_BUILD_EXAMPLES)
@@ -85,6 +108,12 @@ if(PGASLITE_BUILD_EXAMPLES)
 
     add_executable(pgaslite_peer_demo examples/peer_demo.cpp)
     target_link_libraries(pgaslite_peer_demo PRIVATE pgaslite::pgaslite)
+
+    add_executable(pgaslite_net_owner examples/net_owner.cpp)
+    pgaslite_use_internals(pgaslite_net_owner)
+
+    add_executable(pgaslite_net_client examples/net_client.cpp)
+    pgaslite_use_internals(pgaslite_net_client)
 endif()
 
 include(GNUInstallDirs)

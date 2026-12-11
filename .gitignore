@@ -9,3 +9,7 @@
 *.o
 *.obj
 *.pdb
+
+/.vscode/
+/docs/
+mini2-dist-memory.md
