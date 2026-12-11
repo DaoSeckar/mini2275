@@ -3,12 +3,13 @@
 #include "common/barrier.hpp"
 #include "common/limits.hpp"
 #include "store/heap_store.hpp"
+#include "strategies/placement.hpp"
+#include "strategies/replicator.hpp"
 #include "transport/client.hpp"
 #include "transport/server.hpp"
 
 #include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -19,17 +20,6 @@
 
 namespace pgaslite {
   namespace {
-    struct PeerAddress {
-      std::string host;
-      std::uint16_t port;
-    };
-
-    struct Block {
-      std::string name;
-      std::size_t size;
-      std::size_t home;
-    };
-
     [[noreturn]] void fail(ErrorCode code, const std::string& message) {
       throw Error(code, message);
     }
@@ -65,22 +55,9 @@ namespace pgaslite {
       return {host, static_cast<std::uint16_t>(port)};
     }
 
-    // std::hash differs between standard libraries, and every host must agree on the home.
-    std::uint64_t fnv1a(const std::string& text) {
-      std::uint64_t hash = 14695981039346656037ULL;
-      for (const unsigned char c : text) {
-        hash ^= c;
-        hash *= 1099511628211ULL;
-      }
-      return hash;
-    }
-
     std::vector<PeerAddress> validate(const Config& config) {
       if (config.mode != AccessMode::grpc_only) {
         fail(ErrorCode::unsupported, "only AccessMode::grpc_only is implemented");
-      }
-      if (config.strategy != Strategy::baseline) {
-        fail(ErrorCode::unsupported, "only Strategy::baseline is implemented");
       }
       if (config.peers.empty()) {
         fail(ErrorCode::invalid, "Config::peers must list every process");
@@ -99,6 +76,19 @@ namespace pgaslite {
       return peers;
     }
 
+    std::unique_ptr<Replicator> make_replicator(const Config& config, BlockStore& store, Client& client,
+                                                const std::vector<PeerAddress>& peers) {
+      switch (config.strategy) {
+        case Strategy::baseline:
+          return make_baseline(store, client, peers, config.self);
+        case Strategy::primary_backup:
+        case Strategy::quorum:
+        case Strategy::full_replication:
+          break;
+      }
+      fail(ErrorCode::unsupported, "only Strategy::baseline is implemented");
+    }
+
     struct State {
       Config config;
       std::vector<PeerAddress> peers;
@@ -107,6 +97,7 @@ namespace pgaslite {
       std::unique_ptr<BarrierCoordinator> coordinator;
       Server server;
       Client client;
+      std::unique_ptr<Replicator> replicator;
       std::atomic<std::uint64_t> barrier_epoch{0};
 
       std::mutex blocks_mutex;
@@ -121,7 +112,13 @@ namespace pgaslite {
                         ? std::make_unique<BarrierCoordinator>(peers.size(), config.barrier_timeout)
                         : nullptr),
           server(store, config.bind_address, peers[config.self].port, coordinator.get()),
-          client(config.rpc_timeout) {}
+          client(config.rpc_timeout),
+          replicator(make_replicator(config, store, client, peers)) {}
+
+      bool stores(const Block& block) const {
+        const auto set = replicator->replicas(block.home);
+        return std::find(set.begin(), set.end(), config.self) != set.end();
+      }
 
       Block lookup(BlockHandle handle) {
         std::lock_guard<std::mutex> lock(blocks_mutex);
@@ -263,7 +260,7 @@ namespace pgaslite {
         fail(ErrorCode::invalid, "block size must be greater than 0");
       }
       const auto n = s.peers.size();
-      const auto owner = home ? *home : static_cast<std::size_t>(fnv1a(name) % n);
+      const auto owner = home ? *home : default_home(name, n);
       if (owner >= n) {
         fail(ErrorCode::invalid, "block home must be less than num_processes()");
       }
@@ -279,15 +276,16 @@ namespace pgaslite {
           }
           handle.id = existing->second;
         } else {
-          if (owner == s.config.self) {
+          const Block block{name, size, owner};
+          if (s.stores(block)) {
             s.store.create_block(name, size);
           }
           handle.id = s.next_id++;
-          s.blocks.emplace(handle.id, Block{name, size, owner});
+          s.blocks.emplace(handle.id, block);
           s.ids.emplace(name, handle.id);
         }
       }
-      // The home must have created the block before anyone accesses it.
+      // Every replica must have created the block before anyone accesses it.
       s.barrier();
       return handle;
     });
@@ -296,14 +294,14 @@ namespace pgaslite {
   void release_block(BlockHandle handle) {
     with_state([&](State& s) {
       const auto block = s.lookup(handle);
-      // Every process must be done with the block before the home frees it.
+      // Every process must be done with the block before the replicas free it.
       s.barrier();
       {
         std::lock_guard<std::mutex> lock(s.blocks_mutex);
         s.blocks.erase(handle.id);
         s.ids.erase(block.name);
       }
-      if (block.home == s.config.self) {
+      if (s.stores(block)) {
         s.store.remove_block(block.name);
       }
     });
@@ -312,7 +310,7 @@ namespace pgaslite {
   BlockMetadata block_metadata(BlockHandle handle) {
     return with_state([&](State& s) {
       const auto block = s.lookup(handle);
-      return BlockMetadata{block.size, block.home, {block.home}, 0};
+      return BlockMetadata{block.size, block.home, s.replicator->replicas(block.home), 0};
     });
   }
 
@@ -326,23 +324,7 @@ namespace pgaslite {
       if (!dst) {
         fail(ErrorCode::invalid, "read destination is null");
       }
-      auto* out = static_cast<char*>(dst);
-      const auto& peer = s.peers[block.home];
-      std::string chunk;
-      for (std::size_t done = 0; done < n;) {
-        const auto len = static_cast<std::size_t>(
-            std::min<std::uint64_t>(n - done, max_transfer_size));
-        if (block.home == s.config.self) {
-          s.store.read(block.name, offset + done, len, &chunk);
-        } else {
-          chunk = s.client.get(peer.host, peer.port, block.name, offset + done, len);
-        }
-        if (chunk.size() != len) {
-          fail(ErrorCode::internal, "short read from block '" + block.name + "'");
-        }
-        std::memcpy(out + done, chunk.data(), len);
-        done += len;
-      }
+      s.replicator->read(block, offset, dst, n);
     });
   }
 
@@ -356,19 +338,7 @@ namespace pgaslite {
       if (!src) {
         fail(ErrorCode::invalid, "write source is null");
       }
-      const auto* in = static_cast<const char*>(src);
-      const auto& peer = s.peers[block.home];
-      for (std::size_t done = 0; done < n;) {
-        const auto len = static_cast<std::size_t>(
-            std::min<std::uint64_t>(n - done, max_transfer_size));
-        const std::string chunk(in + done, len);
-        if (block.home == s.config.self) {
-          s.store.write(block.name, offset + done, chunk);
-        } else {
-          s.client.put(peer.host, peer.port, block.name, offset + done, chunk);
-        }
-        done += len;
-      }
+      s.replicator->write(block, offset, src, n);
     });
   }
 }

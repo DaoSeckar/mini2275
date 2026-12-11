@@ -1,8 +1,5 @@
 #include "pgaslite/pgaslite.hpp"
-
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "test_support.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -13,33 +10,9 @@
 
 namespace {
 
-void require(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
-
-template <typename Function>
-void require_error(Function function, pgaslite::ErrorCode expected, const std::string& message) {
-    try {
-        function();
-    } catch (const pgaslite::Error& error) {
-        require(error.code() == expected, message + " (wrong code: " + error.what() + ")");
-        return;
-    }
-    throw std::runtime_error(message + " (no exception)");
-}
-
-pgaslite::Config config_for(std::size_t self, std::size_t processes, std::uint16_t base_port) {
-    pgaslite::Config config;
-    config.bind_address = "127.0.0.1";
-    config.self = self;
-    for (std::size_t i = 0; i < processes; ++i) {
-        config.peers.push_back("127.0.0.1:" + std::to_string(base_port + i));
-    }
-    config.barrier_timeout = std::chrono::seconds(10);
-    return config;
-}
+using test_support::config_for;
+using test_support::require;
+using test_support::require_error;
 
 void test_config_validation() {
     pgaslite::Config config = config_for(0, 1, 1);
@@ -132,40 +105,17 @@ void run_process(std::size_t self, std::size_t processes, std::uint16_t base_por
                   pgaslite::ErrorCode::invalid, "API used after finalize");
 }
 
-// Forks one OS process per PGAS process; returns true if all of them succeed.
 bool run_group(std::size_t processes, std::uint16_t base_port) {
-    std::vector<pid_t> children;
-    for (std::size_t self = 0; self < processes; ++self) {
-        const pid_t pid = fork();
-        if (pid < 0) {
-            throw std::runtime_error("fork failed");
-        }
-        if (pid == 0) {
-            int code = 0;
-            try {
-                run_process(self, processes, base_port);
-            } catch (const std::exception& error) {
-                std::cerr << "process " << self << '/' << processes << " failed: " << error.what() << '\n';
-                code = 1;
-            }
-            _exit(code);
-        }
-        children.push_back(pid);
-    }
-    bool ok = true;
-    for (const auto pid : children) {
-        int status = 0;
-        waitpid(pid, &status, 0);
-        ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-    }
-    return ok;
+    return test_support::run_group(processes, "api", [&](std::size_t self) {
+        run_process(self, processes, base_port);
+    });
 }
 
 }
 
 int main() {
     // gRPC must not be initialized in this process before forking.
-    const auto base_port = static_cast<std::uint16_t>(20000 + getpid() % 20000);
+    const auto base_port = test_support::base_port();
     if (!run_group(1, base_port) || !run_group(3, static_cast<std::uint16_t>(base_port + 10))) {
         std::cerr << "pgaslite API tests failed\n";
         return 1;

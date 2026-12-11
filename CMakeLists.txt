@@ -37,11 +37,12 @@ add_custom_command(
 )
 
 add_library(pgaslite
-    src/api.cpp
+    src/pgaslite.cpp
     src/pgas.cpp
     src/transport.cpp
     src/common/net.cpp
     src/store/heap_store.cpp
+    src/strategies/baseline.cpp
     src/transport/server.cpp
     src/transport/client.cpp
     ${PGASLITE_PROTO_SOURCES}
@@ -100,6 +101,10 @@ if(PGASLITE_BUILD_TESTS)
         add_executable(pgaslite_api_tests tests/api_tests.cpp)
         target_link_libraries(pgaslite_api_tests PRIVATE pgaslite::pgaslite)
         add_test(NAME pgaslite_api_tests COMMAND pgaslite_api_tests)
+
+        add_executable(pgaslite_conformance_tests tests/conformance_tests.cpp)
+        target_link_libraries(pgaslite_conformance_tests PRIVATE pgaslite::pgaslite)
+        add_test(NAME pgaslite_conformance_tests COMMAND pgaslite_conformance_tests)
     endif()
 endif()
 
