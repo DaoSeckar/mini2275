@@ -1,5 +1,6 @@
 #include "server.hpp"
 #include "store/block_store.hpp"
+#include "common/barrier.hpp"
 #include "common/limits.hpp"
 #include "common/net.hpp"
 #include "region.grpc.pb.h"
@@ -42,7 +43,8 @@ namespace pgaslite {
 
     class RegionServiceImpl final : public rpc::RegionService::Service {
       public:
-        explicit RegionServiceImpl(BlockStore& store) : store_(store) {}
+        RegionServiceImpl(BlockStore& store, BarrierCoordinator* barrier)
+          : store_(store), barrier_(barrier) {}
 
         grpc::Status Put(grpc::ServerContext*,
                          const rpc::PutRequest* request,
@@ -74,8 +76,21 @@ namespace pgaslite {
           return grpc::Status::OK;
         }
 
+        grpc::Status Barrier(grpc::ServerContext*,
+                             const rpc::BarrierRequest* request,
+                             rpc::BarrierReply*) override {
+          if (!barrier_) {
+            return {grpc::StatusCode::UNIMPLEMENTED, "this process does not coordinate barriers"};
+          }
+          if (!barrier_->arrive(request->epoch())) {
+            return {grpc::StatusCode::DEADLINE_EXCEEDED, "barrier timed out waiting for other processes"};
+          }
+          return grpc::Status::OK;
+        }
+
       private:
         BlockStore& store_;
+        BarrierCoordinator* barrier_;
     };
   }
 
@@ -87,8 +102,8 @@ namespace pgaslite {
     std::mutex lifecycle_mutex;
     std::unique_ptr<grpc::Server> server;
 
-    Impl(BlockStore& store, std::string address, std::uint16_t port) :
-      service(store),
+    Impl(BlockStore& store, std::string address, std::uint16_t port, BarrierCoordinator* barrier) :
+      service(store, barrier),
       address(std::move(address)),
       requested_port(port) {
       if (this->address.empty()) {
@@ -97,8 +112,9 @@ namespace pgaslite {
     }
   };
 
-  Server::Server(BlockStore& store, std::string address, std::uint16_t port) :
-    impl_(new Impl(store, std::move(address), port)) {}
+  Server::Server(BlockStore& store, std::string address, std::uint16_t port,
+                 BarrierCoordinator* barrier) :
+    impl_(new Impl(store, std::move(address), port, barrier)) {}
 
   Server::~Server(){
     stop();

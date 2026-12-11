@@ -10,6 +10,15 @@ The project is being restructured into a two-level PGAS library (shared memory
 within a host, replication across hosts); see `docs/design-plan.md` for the
 design and build order.
 
+The public API is `include/pgaslite/pgaslite.hpp` (`initialize`, `finalize`,
+`process_id`, `num_processes`, `barrier`, `quiet`, `register_block`,
+`release_block`, `block_metadata`, `read`, `write`), implemented in
+`src/api.cpp`. Only `AccessMode::grpc_only` with `Strategy::baseline` is
+implemented: each process stores the blocks it is home to, and accesses to
+other processes' blocks are gRPC calls. `initialize`, `finalize`,
+`register_block` and `release_block` are collective and include a barrier,
+which process 0 coordinates.
+
 The internal network layer is in place:
 
 - `src/store/`: `BlockStore` interface and `HeapStore` (in-process blocks).
@@ -17,8 +26,8 @@ The internal network layer is in place:
   `BlockStore`) and `Client` (channel cache, `put`/`get` with deadlines).
 - `src/common/`: shared size limits, endpoint formatting, channel setup.
 
-The public `Node` API (`src/pgas.cpp`) is the original single-owner
-implementation and has not yet been moved onto this layer. `PeerTransport`
+The older `Node` API (`src/pgas.cpp`) is a thin wrapper over the same layer
+and is kept for the original examples. `PeerTransport`
 (`src/transport.cpp`, with `pgaslite_peer_demo`) is an earlier prototype with
 bootstrap membership and Lamport-versioned prepare/accept, kept as reference
 material for the replication strategies.
@@ -30,10 +39,16 @@ Requires a C++17 compiler, CMake, gRPC C++, and Protocol Buffers. CMake invokes
 
 In VS Code, select the MSYS2 UCRT64 compiler kit, build the `all` target, then
 run **CMake: Run Tests**. The tests are `pgaslite_tests`,
-`pgaslite_transport_tests` and `pgaslite_network_tests`; they run on loopback.
+`pgaslite_transport_tests`, `pgaslite_network_tests` and `pgaslite_api_tests`;
+they run on loopback. `pgaslite_api_tests` forks one OS process per PGAS
+process and is not built on Windows.
 
 ## Demos
 
+- `pgaslite_api_demo <self> <host:port>...`: the public API across hosts. Run
+  it on every computer with the same peer list and a different `self`;
+  process 0 writes to a block homed on the last process and every process
+  reads it back.
 - `pgaslite_net_owner` / `pgaslite_net_client`: one host serves a block over
   the network layer, another writes and reads it. Run them on two computers on
   a trusted LAN.

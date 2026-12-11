@@ -37,6 +37,7 @@ add_custom_command(
 )
 
 add_library(pgaslite
+    src/api.cpp
     src/pgas.cpp
     src/transport.cpp
     src/common/net.cpp
@@ -94,6 +95,12 @@ if(PGASLITE_BUILD_TESTS)
     add_executable(pgaslite_network_tests tests/network_tests.cpp)
     pgaslite_use_internals(pgaslite_network_tests)
     add_test(NAME pgaslite_network_tests COMMAND pgaslite_network_tests)
+
+    if(NOT WIN32)
+        add_executable(pgaslite_api_tests tests/api_tests.cpp)
+        target_link_libraries(pgaslite_api_tests PRIVATE pgaslite::pgaslite)
+        add_test(NAME pgaslite_api_tests COMMAND pgaslite_api_tests)
+    endif()
 endif()
 
 if(PGASLITE_BUILD_EXAMPLES)
@@ -108,6 +115,9 @@ if(PGASLITE_BUILD_EXAMPLES)
 
     add_executable(pgaslite_peer_demo examples/peer_demo.cpp)
     target_link_libraries(pgaslite_peer_demo PRIVATE pgaslite::pgaslite)
+
+    add_executable(pgaslite_api_demo examples/api_demo.cpp)
+    target_link_libraries(pgaslite_api_demo PRIVATE pgaslite::pgaslite)
 
     add_executable(pgaslite_net_owner examples/net_owner.cpp)
     pgaslite_use_internals(pgaslite_net_owner)

@@ -56,6 +56,7 @@ public:
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
     void read(const std::string&, std::uint64_t, std::uint64_t, std::string*) override {}
+    void remove_block(const std::string&) override {}
 };
 
 void test_endpoint_formatting() {

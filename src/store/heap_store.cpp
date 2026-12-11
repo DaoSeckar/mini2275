@@ -53,4 +53,11 @@ namespace pgaslite {
     const auto* data_read = reinterpret_cast<const char*>(block_data.data() + static_cast<std::ptrdiff_t>(offset));
     out->assign(data_read, static_cast<std::size_t>(size));
   }
+
+  void HeapStore::remove_block(const std::string& block_name){
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    if (blocks_.erase(block_name) == 0){
+      throw StoreError(StoreErrc::not_found, "block not found");
+    }
+  }
 }

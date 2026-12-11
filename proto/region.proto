@@ -7,7 +7,14 @@ service RegionService {
   rpc Get(GetRequest) returns (GetReply);
   rpc Exchange(ReplicaRequest) returns (ReplicaResponse);
   rpc Join(JoinRequest) returns (JoinReply);
+  rpc Barrier(BarrierRequest) returns (BarrierReply);
 }
+
+message BarrierRequest {
+  uint64 epoch = 1;
+}
+
+message BarrierReply {}
 
 message PutRequest {
   string region = 1;

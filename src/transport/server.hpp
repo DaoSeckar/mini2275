@@ -6,11 +6,14 @@
 
 namespace pgaslite {
   class BlockStore;
+  class BarrierCoordinator;
 
-  // The store must outlive the server.
+  // The store and the barrier must outlive the server. Without a barrier,
+  // Barrier RPCs are rejected as unimplemented.
   class Server {
     public:
-      Server(BlockStore& store, std::string address, std::uint16_t port);
+      Server(BlockStore& store, std::string address, std::uint16_t port,
+             BarrierCoordinator* barrier = nullptr);
       ~Server();
 
       Server(const Server&) = delete;

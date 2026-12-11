@@ -123,4 +123,22 @@ namespace pgaslite {
     }
     return std::move(*response.mutable_data());
   }
+
+  void Client::barrier(const std::string& host, std::uint16_t port, std::uint64_t epoch,
+                       std::chrono::milliseconds timeout) {
+    if (host.empty() || port == 0) {
+      invalid("host and port are required");
+    }
+    rpc::BarrierRequest request;
+    request.set_epoch(epoch);
+
+    rpc::BarrierReply response;
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + timeout);
+    context.set_wait_for_ready(true);
+    const auto status = impl_->stub_for(host, port)->Barrier(&context, request, &response);
+    if (!status.ok()) {
+      throw rpc_error("Barrier", status);
+    }
+  }
 }
