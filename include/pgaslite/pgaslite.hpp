@@ -67,5 +67,10 @@ BlockMetadata block_metadata(BlockHandle);
 
 void read(BlockHandle, std::uint64_t offset, void* dst, std::size_t n);
 void write(BlockHandle, std::uint64_t offset, const void* src, std::size_t n);
+// Atomic on the block's home: if the 64-bit word at offset equals expected, it is
+// replaced by desired. Returns the previous value; the offset must be 8-byte aligned.
+// Words are in native byte order, so all hosts must share one endianness.
+std::uint64_t compare_exchange(BlockHandle, std::uint64_t offset,
+                               std::uint64_t expected, std::uint64_t desired);
 
 }

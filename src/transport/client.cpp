@@ -124,6 +124,28 @@ namespace pgaslite {
     return std::move(*response.mutable_data());
   }
 
+  std::uint64_t Client::compare_exchange(const std::string& host, std::uint16_t port, const std::string& block,
+                                         std::uint64_t offset, std::uint64_t expected, std::uint64_t desired) {
+    validate_transfer(host, port, block, offset, sizeof(std::uint64_t));
+    if (offset % sizeof(std::uint64_t) != 0) {
+      invalid("compare_exchange offset must be 8-byte aligned");
+    }
+    rpc::CasRequest request;
+    request.set_region(block);
+    request.set_offset(offset);
+    request.set_expected(expected);
+    request.set_desired(desired);
+
+    rpc::CasReply response;
+    grpc::ClientContext context;
+    impl_->set_deadline(context);
+    const auto status = impl_->stub_for(host, port)->CompareExchange(&context, request, &response);
+    if (!status.ok()) {
+      throw rpc_error("CompareExchange", status);
+    }
+    return response.previous();
+  }
+
   void Client::barrier(const std::string& host, std::uint16_t port, std::uint64_t epoch,
                        std::chrono::milliseconds timeout) {
     if (host.empty() || port == 0) {

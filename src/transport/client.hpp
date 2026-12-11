@@ -40,6 +40,9 @@ namespace pgaslite {
                std::uint64_t offset, const std::string& bytes);
       std::string get(const std::string& host, std::uint16_t port, const std::string& block,
                       std::uint64_t offset, std::uint64_t size);
+      // Not retried: a lost reply does not mean the swap did not happen.
+      std::uint64_t compare_exchange(const std::string& host, std::uint16_t port, const std::string& block,
+                                     std::uint64_t offset, std::uint64_t expected, std::uint64_t desired);
       // Waits for the server to come up, so it can be the first call to a peer.
       void barrier(const std::string& host, std::uint16_t port, std::uint64_t epoch,
                    std::chrono::milliseconds timeout);

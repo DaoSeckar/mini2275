@@ -341,4 +341,16 @@ namespace pgaslite {
       s.replicator->write(block, offset, src, n);
     });
   }
+
+  std::uint64_t compare_exchange(BlockHandle handle, std::uint64_t offset,
+                                 std::uint64_t expected, std::uint64_t desired) {
+    return with_state([&](State& s) {
+      const auto block = s.lookup(handle);
+      check_range(block, offset, sizeof(std::uint64_t));
+      if (offset % sizeof(std::uint64_t) != 0) {
+        fail(ErrorCode::invalid, "compare_exchange offset must be 8-byte aligned");
+      }
+      return s.replicator->compare_exchange(block, offset, expected, desired);
+    });
+  }
 }

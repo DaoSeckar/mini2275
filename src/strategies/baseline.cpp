@@ -57,6 +57,15 @@ namespace pgaslite {
           }
         }
 
+        std::uint64_t compare_exchange(const Block& block, std::uint64_t offset,
+                                       std::uint64_t expected, std::uint64_t desired) override {
+          if (block.home == self_) {
+            return store_.compare_exchange(block.name, offset, expected, desired);
+          }
+          const auto& peer = peers_[block.home];
+          return client_.compare_exchange(peer.host, peer.port, block.name, offset, expected, desired);
+        }
+
       private:
         static std::size_t chunk_length(std::size_t remaining) {
           return static_cast<std::size_t>(std::min<std::uint64_t>(remaining, max_transfer_size));

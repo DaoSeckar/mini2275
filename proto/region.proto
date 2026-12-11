@@ -8,6 +8,18 @@ service RegionService {
   rpc Exchange(ReplicaRequest) returns (ReplicaResponse);
   rpc Join(JoinRequest) returns (JoinReply);
   rpc Barrier(BarrierRequest) returns (BarrierReply);
+  rpc CompareExchange(CasRequest) returns (CasReply);
+}
+
+message CasRequest {
+  string region = 1;
+  uint64 offset = 2;       // must be 8-byte aligned
+  uint64 expected = 3;
+  uint64 desired = 4;
+}
+
+message CasReply {
+  uint64 previous = 1;     // the swap happened iff previous == expected
 }
 
 message BarrierRequest {

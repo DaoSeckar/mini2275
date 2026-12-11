@@ -88,6 +88,25 @@ namespace pgaslite {
           return grpc::Status::OK;
         }
 
+        grpc::Status CompareExchange(grpc::ServerContext*,
+                                     const rpc::CasRequest* request,
+                                     rpc::CasReply* response) override {
+          const auto status = check_request(request->region(), request->offset(), sizeof(std::uint64_t));
+          if (!status.ok()) {
+            return status;
+          }
+          if (request->offset() % sizeof(std::uint64_t) != 0) {
+            return {grpc::StatusCode::INVALID_ARGUMENT, "compare_exchange offset must be 8-byte aligned"};
+          }
+          try {
+            response->set_previous(store_.compare_exchange(request->region(), request->offset(),
+                                                           request->expected(), request->desired()));
+          } catch (const StoreError& error) {
+            return to_grpc_status(error);
+          }
+          return grpc::Status::OK;
+        }
+
       private:
         BlockStore& store_;
         BarrierCoordinator* barrier_;

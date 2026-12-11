@@ -60,4 +60,26 @@ namespace pgaslite {
       throw StoreError(StoreErrc::not_found, "block not found");
     }
   }
+
+  std::uint64_t HeapStore::compare_exchange(const std::string& block_name, std::uint64_t offset,
+                                            std::uint64_t expected, std::uint64_t desired){
+    if (offset % sizeof(std::uint64_t) != 0){
+      throw StoreError(StoreErrc::invalid_argument, "compare_exchange offset must be 8-byte aligned");
+    }
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    const auto block = blocks_.find(block_name);
+    if (block == blocks_.end()){
+      throw StoreError(StoreErrc::not_found, "block not found");
+    }
+
+    auto& block_data = block->second;
+    check_bounds(block_data, offset, sizeof(std::uint64_t));
+    auto* word = block_data.data() + static_cast<std::ptrdiff_t>(offset);
+    std::uint64_t previous = 0;
+    std::memcpy(&previous, word, sizeof previous);
+    if (previous == expected){
+      std::memcpy(word, &desired, sizeof desired);
+    }
+    return previous;
+  }
 }

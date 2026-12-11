@@ -30,6 +30,9 @@ namespace pgaslite {
       virtual std::vector<std::size_t> replicas(std::size_t home) const = 0;
       virtual void write(const Block& block, std::uint64_t offset, const void* src, std::size_t n) = 0;
       virtual void read(const Block& block, std::uint64_t offset, void* dst, std::size_t n) = 0;
+      // Callers check that the offset is 8-byte aligned and the word is in range.
+      virtual std::uint64_t compare_exchange(const Block& block, std::uint64_t offset,
+                                             std::uint64_t expected, std::uint64_t desired) = 0;
   };
 
   // The store, the client and the peers' servers must outlive the replicator.

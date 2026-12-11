@@ -242,6 +242,67 @@ void metadata(const Context& ctx) {
     pgaslite::release_block(homes);
 }
 
+// Every process increments a counter on every home with CAS; no increment may be lost.
+void cas_counter(const Context& ctx) {
+    constexpr std::uint64_t increments = 200;
+    std::vector<pgaslite::BlockHandle> counters;
+    for (std::size_t home = 0; home < ctx.processes; ++home) {
+        counters.push_back(pgaslite::register_block("cas" + std::to_string(home), 16, home));
+    }
+    for (std::uint64_t i = 0; i < increments; ++i) {
+        for (const auto counter : counters) {
+            std::uint64_t seen = 0;
+            for (;;) {
+                const auto previous = pgaslite::compare_exchange(counter, 8, seen, seen + 1);
+                if (previous == seen) {
+                    break;
+                }
+                seen = previous;
+            }
+        }
+    }
+    pgaslite::barrier();
+    const std::uint64_t total = increments * ctx.processes;
+    for (std::size_t home = 0; home < ctx.processes; ++home) {
+        std::uint64_t value = 0;
+        pgaslite::read(counters[home], 8, &value, sizeof value);
+        require(value == total, "counter homed on " + std::to_string(home) + " is " +
+                std::to_string(value) + ", expected " + std::to_string(total));
+        std::uint64_t untouched = 1;
+        pgaslite::read(counters[home], 0, &untouched, sizeof untouched);
+        require(untouched == 0, "neighbouring word untouched by CAS");
+    }
+    pgaslite::barrier();
+    for (const auto counter : counters) {
+        pgaslite::release_block(counter);
+    }
+}
+
+void cas_errors(const Context& ctx) {
+    const auto block = pgaslite::register_block("cas-errors", 20, ctx.processes - 1);
+    require_error([&] { pgaslite::compare_exchange(block, 4, 0, 1); },
+                  pgaslite::ErrorCode::invalid, "misaligned CAS");
+    require_error([&] { pgaslite::compare_exchange(block, 16, 0, 1); },
+                  pgaslite::ErrorCode::out_of_range, "CAS word crosses the end");
+    require_error([&] { pgaslite::compare_exchange(block, std::numeric_limits<std::uint64_t>::max() - 7, 0, 1); },
+                  pgaslite::ErrorCode::out_of_range, "CAS with an overflowing offset");
+    require_error([] { pgaslite::compare_exchange(pgaslite::BlockHandle{987654321}, 0, 0, 1); },
+                  pgaslite::ErrorCode::not_found, "CAS on an unknown handle");
+
+    // A failed CAS returns the current value and leaves it unchanged.
+    if (ctx.self == 0) {
+        const std::uint64_t value = 0xabcdef;
+        pgaslite::write(block, 8, &value, sizeof value);
+    }
+    pgaslite::barrier();
+    require(pgaslite::compare_exchange(block, 8, 1, 2) == 0xabcdef, "failed CAS returns current value");
+    pgaslite::barrier();
+    std::uint64_t value = 0;
+    pgaslite::read(block, 8, &value, sizeof value);
+    require(value == 0xabcdef, "failed CAS leaves the word unchanged");
+    pgaslite::release_block(block);
+}
+
 struct Case {
     const char* name;
     void (*run)(const Context&);
@@ -254,6 +315,8 @@ const Case cases[] = {
     {"unknown_block", unknown_block},
     {"mismatched_register", mismatched_register},
     {"metadata", metadata},
+    {"cas_counter", cas_counter},
+    {"cas_errors", cas_errors},
 };
 
 void run_process(const StrategyUnderTest& tested, std::size_t self, std::size_t processes,

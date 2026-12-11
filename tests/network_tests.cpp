@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -57,6 +58,9 @@ public:
     }
     void read(const std::string&, std::uint64_t, std::uint64_t, std::string*) override {}
     void remove_block(const std::string&) override {}
+    std::uint64_t compare_exchange(const std::string&, std::uint64_t, std::uint64_t, std::uint64_t) override {
+        return 0;
+    }
 };
 
 void test_endpoint_formatting() {
@@ -83,6 +87,27 @@ void test_heap_store() {
                         pgaslite::StoreErrc::already_exists, "duplicate block creation");
     require_store_error([&] { store.create_block("", 1); },
                         pgaslite::StoreErrc::invalid_argument, "empty block name");
+}
+
+void test_heap_store_compare_exchange() {
+    pgaslite::HeapStore store;
+    store.create_block("W", 16);
+    require(store.compare_exchange("W", 8, 0, 7) == 0, "swap from zero returns the old value");
+    require(store.compare_exchange("W", 8, 0, 9) == 7, "failed swap returns the current value");
+    require(store.compare_exchange("W", 8, 7, 9) == 7, "swap with the right expected value");
+    std::string out;
+    store.read("W", 8, 8, &out);
+    std::uint64_t stored = 0;
+    std::memcpy(&stored, out.data(), sizeof stored);
+    require(stored == 9, "the swapped value is visible to read");
+    require(store.compare_exchange("W", 0, 0, 0) == 0, "other word untouched");
+
+    require_store_error([&] { store.compare_exchange("W", 4, 0, 1); },
+                        pgaslite::StoreErrc::invalid_argument, "misaligned offset");
+    require_store_error([&] { store.compare_exchange("W", 16, 0, 1); },
+                        pgaslite::StoreErrc::out_of_range, "word past the end");
+    require_store_error([&] { store.compare_exchange("missing", 0, 0, 1); },
+                        pgaslite::StoreErrc::not_found, "missing block");
 }
 
 void test_round_trip_and_errors() {
@@ -135,6 +160,60 @@ void test_server_validation() {
                 grpc::StatusCode::INVALID_ARGUMENT, "offset overflow");
     require(put("shared", 40, "x") == grpc::StatusCode::OUT_OF_RANGE, "bad offset");
     require(put("missing", 0, "x") == grpc::StatusCode::NOT_FOUND, "missing block");
+
+    auto cas = [&](const std::string& region, std::uint64_t offset) {
+        pgaslite::rpc::CasRequest request;
+        request.set_region(region);
+        request.set_offset(offset);
+        pgaslite::rpc::CasReply reply;
+        grpc::ClientContext context;
+        return stub->CompareExchange(&context, request, &reply).error_code();
+    };
+
+    require(cas("shared", 0) == grpc::StatusCode::OK, "aligned CAS");
+    require(cas("", 0) == grpc::StatusCode::INVALID_ARGUMENT, "CAS with an empty name");
+    require(cas("shared", 3) == grpc::StatusCode::INVALID_ARGUMENT, "misaligned CAS");
+    require(cas("shared", std::numeric_limits<std::uint64_t>::max() - 7) ==
+                grpc::StatusCode::INVALID_ARGUMENT, "CAS offset overflow");
+    require(cas("shared", 32) == grpc::StatusCode::OUT_OF_RANGE, "CAS past the end");
+    require(cas("missing", 0) == grpc::StatusCode::NOT_FOUND, "CAS on a missing block");
+}
+
+// Concurrent remote increments through CAS must never lose an update.
+void test_concurrent_compare_exchange() {
+    constexpr int threads = 8;
+    constexpr int increments_per_thread = 100;
+    pgaslite::HeapStore store;
+    store.create_block("counter", 8);
+    pgaslite::Server server(store, loopback, 0);
+    server.start();
+    pgaslite::Client client;
+
+    std::vector<std::thread> workers;
+    for (int t = 0; t < threads; ++t) {
+        workers.emplace_back([&] {
+            for (int i = 0; i < increments_per_thread; ++i) {
+                std::uint64_t seen = 0;
+                for (;;) {
+                    const auto previous = client.compare_exchange(loopback, server.port(), "counter", 0,
+                                                                  seen, seen + 1);
+                    if (previous == seen) {
+                        break;
+                    }
+                    seen = previous;
+                }
+            }
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    const std::uint64_t total = threads * increments_per_thread;
+    require(client.compare_exchange(loopback, server.port(), "counter", 0, 0, 0) == total,
+            "every CAS increment is counted exactly once");
+    require_transport_error([&] { client.compare_exchange(loopback, server.port(), "counter", 4, 0, 1); },
+                            pgaslite::TransportErrc::invalid_argument, "client rejects misaligned CAS");
 }
 
 void test_deadline() {
@@ -228,8 +307,10 @@ int main() {
     const std::vector<std::pair<const char*, void (*)()>> tests{
         {"endpoint formatting", test_endpoint_formatting},
         {"heap store", test_heap_store},
+        {"heap store compare_exchange", test_heap_store_compare_exchange},
         {"round trip and errors", test_round_trip_and_errors},
         {"server validation", test_server_validation},
+        {"concurrent compare_exchange", test_concurrent_compare_exchange},
         {"deadline", test_deadline},
         {"unavailable", test_unavailable},
         {"concurrent writers", test_concurrent_writers},
