@@ -2,16 +2,20 @@
 
 #include "pgaslite/pgaslite.hpp"
 
+#include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace test_support {
@@ -44,10 +48,19 @@ inline pgaslite::Config config_for(std::size_t self, std::size_t processes, std:
     return config;
 }
 
+struct GroupOptions {
+    // Processes the test stops or kills on purpose. They pass if they exit with 0 or are
+    // killed by a signal, and once every other process has exited they are sent SIGKILL.
+    std::vector<std::size_t> expendable;
+    // Processes still running after this long are killed and the group fails (0: no limit).
+    std::chrono::milliseconds limit{0};
+};
+
 // Forks one OS process per PGAS process and runs body(self) in each; returns true
 // if all of them succeed. gRPC must not be initialized in the calling process.
 inline bool run_group(std::size_t processes, const std::string& label,
-                      const std::function<void(std::size_t self)>& body) {
+                      const std::function<void(std::size_t self)>& body,
+                      const GroupOptions& options = {}) {
     // Children inherit unflushed stdio buffers and would print them again.
     std::cout.flush();
     std::cerr.flush();
@@ -70,13 +83,49 @@ inline bool run_group(std::size_t processes, const std::string& label,
         }
         children.push_back(pid);
     }
+
+    const auto expendable = [&](std::size_t self) {
+        return std::find(options.expendable.begin(), options.expendable.end(), self) != options.expendable.end();
+    };
+    const auto deadline = std::chrono::steady_clock::now() + options.limit;
+    std::vector<bool> done(processes, false);
     bool ok = true;
-    for (const auto pid : children) {
-        int status = 0;
-        waitpid(pid, &status, 0);
-        ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    for (;;) {
+        bool others_done = true;
+        for (std::size_t self = 0; self < processes; ++self) {
+            if (done[self]) {
+                continue;
+            }
+            int status = 0;
+            const pid_t reaped = waitpid(children[self], &status, WNOHANG);
+            if (reaped == 0) {
+                others_done = others_done && expendable(self);
+                continue;
+            }
+            done[self] = true;
+            const bool exited_ok = reaped > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            const bool killed = reaped > 0 && WIFSIGNALED(status);
+            ok = ok && (exited_ok || (expendable(self) && killed));
+        }
+        const bool expired = options.limit.count() > 0 && std::chrono::steady_clock::now() >= deadline;
+        if (others_done || expired) {
+            for (std::size_t self = 0; self < processes; ++self) {
+                if (done[self]) {
+                    continue;
+                }
+                if (!expendable(self)) {
+                    std::cerr << label << ": process " << self << '/' << processes << " did not finish within "
+                              << options.limit.count() << " ms\n";
+                    ok = false;
+                }
+                kill(children[self], SIGKILL);
+                int status = 0;
+                waitpid(children[self], &status, 0);
+            }
+            return ok;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    return ok;
 }
 
 inline std::uint16_t base_port() {

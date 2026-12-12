@@ -15,6 +15,11 @@ namespace pgaslite {
     grpc::ChannelArguments arguments;
     arguments.SetMaxReceiveMessageSize(max_rpc_message_size);
     arguments.SetMaxSendMessageSize(max_rpc_message_size);
+    // gRPC's default first reconnect waits ~1 s, as long as a short barrier timeout; peers
+    // start in any order, so the first dial often fails.
+    arguments.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 100);
+    arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 100);
+    arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
     return grpc::CreateCustomChannel(endpoint, grpc::InsecureChannelCredentials(), arguments);
   }
 

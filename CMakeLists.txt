@@ -3,6 +3,7 @@ project(pgaslite VERSION 0.1.0 LANGUAGES CXX)
 
 option(PGASLITE_BUILD_TESTS "Build pgaslite tests" ON)
 option(PGASLITE_BUILD_EXAMPLES "Build pgaslite examples" ON)
+option(PGASLITE_BUILD_BENCH "Build the pgaslite benchmark" ON)
 
 find_package(Protobuf CONFIG REQUIRED)
 find_package(gRPC CONFIG REQUIRED)
@@ -67,6 +68,11 @@ target_link_libraries(pgaslite
 
 if(WIN32)
     set_target_properties(pgaslite PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+else()
+    target_sources(pgaslite PRIVATE src/platform/shared_segment_posix.cpp)
+    if(NOT APPLE)
+        target_link_libraries(pgaslite PRIVATE rt)
+    endif()
 endif()
 
 # Tests and demos that use the internal network layer (src/) directly.
@@ -97,6 +103,10 @@ if(PGASLITE_BUILD_TESTS)
     pgaslite_use_internals(pgaslite_network_tests)
     add_test(NAME pgaslite_network_tests COMMAND pgaslite_network_tests)
 
+    add_executable(pgaslite_barrier_tests tests/barrier_tests.cpp)
+    pgaslite_use_internals(pgaslite_barrier_tests)
+    add_test(NAME pgaslite_barrier_tests COMMAND pgaslite_barrier_tests)
+
     if(NOT WIN32)
         add_executable(pgaslite_api_tests tests/api_tests.cpp)
         target_link_libraries(pgaslite_api_tests PRIVATE pgaslite::pgaslite)
@@ -105,6 +115,14 @@ if(PGASLITE_BUILD_TESTS)
         add_executable(pgaslite_conformance_tests tests/conformance_tests.cpp)
         target_link_libraries(pgaslite_conformance_tests PRIVATE pgaslite::pgaslite)
         add_test(NAME pgaslite_conformance_tests COMMAND pgaslite_conformance_tests)
+
+        add_executable(pgaslite_failure_tests tests/failure_tests.cpp)
+        target_link_libraries(pgaslite_failure_tests PRIVATE pgaslite::pgaslite)
+        add_test(NAME pgaslite_failure_tests COMMAND pgaslite_failure_tests)
+
+        add_executable(pgaslite_segment_tests tests/segment_tests.cpp)
+        pgaslite_use_internals(pgaslite_segment_tests)
+        add_test(NAME pgaslite_segment_tests COMMAND pgaslite_segment_tests)
     endif()
 endif()
 
@@ -129,6 +147,18 @@ if(PGASLITE_BUILD_EXAMPLES)
 
     add_executable(pgaslite_net_client examples/net_client.cpp)
     pgaslite_use_internals(pgaslite_net_client)
+endif()
+
+if(PGASLITE_BUILD_BENCH)
+    add_executable(pgaslite_bench bench/bench.cpp)
+    target_link_libraries(pgaslite_bench PRIVATE pgaslite::pgaslite)
+
+    if(PGASLITE_BUILD_TESTS AND NOT WIN32)
+        add_test(NAME pgaslite_bench_smoke
+            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench_smoke.sh"
+                $<TARGET_FILE:pgaslite_bench> "${CMAKE_CURRENT_BINARY_DIR}/bench_smoke")
+        set_tests_properties(pgaslite_bench_smoke PROPERTIES TIMEOUT 120)
+    endif()
 endif()
 
 include(GNUInstallDirs)

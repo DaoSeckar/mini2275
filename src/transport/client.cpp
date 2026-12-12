@@ -147,12 +147,16 @@ namespace pgaslite {
   }
 
   void Client::barrier(const std::string& host, std::uint16_t port, std::uint64_t epoch,
-                       std::chrono::milliseconds timeout) {
+                       std::size_t process_id, std::chrono::milliseconds timeout) {
     if (host.empty() || port == 0) {
       invalid("host and port are required");
     }
+    if (process_id > std::numeric_limits<std::uint32_t>::max()) {
+      invalid("process id does not fit in 32 bits");
+    }
     rpc::BarrierRequest request;
     request.set_epoch(epoch);
+    request.set_process_id(static_cast<std::uint32_t>(process_id));
 
     rpc::BarrierReply response;
     grpc::ClientContext context;

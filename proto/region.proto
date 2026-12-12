@@ -24,6 +24,7 @@ message CasReply {
 
 message BarrierRequest {
   uint64 epoch = 1;
+  uint32 process_id = 2;   // lets the coordinator report who is missing
 }
 
 message BarrierReply {}

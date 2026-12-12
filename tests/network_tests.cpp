@@ -1,3 +1,4 @@
+#include "common/barrier.hpp"
 #include "common/net.hpp"
 #include "transport/client.hpp"
 #include "store/block_store.hpp"
@@ -238,6 +239,31 @@ void test_unavailable() {
                             pgaslite::TransportErrc::unavailable, "stopped server");
 }
 
+// The coordinator's timeout reaches the caller as DEADLINE_EXCEEDED naming the missing processes.
+void test_barrier_rpc() {
+    pgaslite::HeapStore store;
+    pgaslite::BarrierCoordinator coordinator(3, std::chrono::milliseconds(300));
+    pgaslite::Server server(store, loopback, 0, &coordinator);
+    server.start();
+    pgaslite::Client client(std::chrono::seconds(2));
+    try {
+        client.barrier(loopback, server.port(), 1, 1, std::chrono::seconds(2));
+        throw std::runtime_error("barrier with absent processes should time out");
+    } catch (const pgaslite::TransportError& error) {
+        require(error.code() == pgaslite::TransportErrc::timeout,
+                std::string("barrier timeout code: ") + error.what());
+        require(std::string(error.what()).find("missing processes: 0, 2") != std::string::npos,
+                std::string("barrier timeout names the missing processes: ") + error.what());
+    }
+    require_transport_error([&] { client.barrier(loopback, server.port(), 2, 3, std::chrono::seconds(2)); },
+                            pgaslite::TransportErrc::invalid_argument, "process id out of range");
+
+    pgaslite::Server plain(store, loopback, 0);
+    plain.start();
+    require_transport_error([&] { client.barrier(loopback, plain.port(), 1, 1, std::chrono::seconds(2)); },
+                            pgaslite::TransportErrc::other, "barrier on a non-coordinator");
+}
+
 void test_concurrent_writers() {
     constexpr int threads = 8;
     constexpr int writes_per_thread = 50;
@@ -313,6 +339,7 @@ int main() {
         {"concurrent compare_exchange", test_concurrent_compare_exchange},
         {"deadline", test_deadline},
         {"unavailable", test_unavailable},
+        {"barrier rpc", test_barrier_rpc},
         {"concurrent writers", test_concurrent_writers},
         {"large payload", test_large_payload},
         {"ipv6 loopback", test_ipv6_loopback},

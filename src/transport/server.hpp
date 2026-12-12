@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -12,8 +13,11 @@ namespace pgaslite {
   // Barrier RPCs are rejected as unimplemented.
   class Server {
     public:
+      // stop() cancels calls still running after shutdown_grace. Without a deadline gRPC
+      // waits ~20 s for a hung peer to acknowledge GOAWAY.
       Server(BlockStore& store, std::string address, std::uint16_t port,
-             BarrierCoordinator* barrier = nullptr);
+             BarrierCoordinator* barrier = nullptr,
+             std::chrono::milliseconds shutdown_grace = std::chrono::seconds(5));
       ~Server();
 
       Server(const Server&) = delete;

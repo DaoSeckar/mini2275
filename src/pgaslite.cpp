@@ -89,6 +89,28 @@ namespace pgaslite {
       fail(ErrorCode::unsupported, "only Strategy::baseline is implemented");
     }
 
+    ErrorCode code_for(StoreErrc code) {
+      switch (code) {
+        case StoreErrc::invalid_argument: return ErrorCode::invalid;
+        case StoreErrc::already_exists: return ErrorCode::invalid;
+        case StoreErrc::not_found: return ErrorCode::not_found;
+        case StoreErrc::out_of_range: return ErrorCode::out_of_range;
+      }
+      return ErrorCode::internal;
+    }
+
+    ErrorCode code_for(TransportErrc code) {
+      switch (code) {
+        case TransportErrc::invalid_argument: return ErrorCode::invalid;
+        case TransportErrc::not_found: return ErrorCode::not_found;
+        case TransportErrc::out_of_range: return ErrorCode::out_of_range;
+        case TransportErrc::unavailable: return ErrorCode::unavailable;
+        case TransportErrc::timeout: return ErrorCode::timeout;
+        case TransportErrc::other: return ErrorCode::internal;
+      }
+      return ErrorCode::internal;
+    }
+
     struct State {
       Config config;
       std::vector<PeerAddress> peers;
@@ -111,7 +133,7 @@ namespace pgaslite {
           coordinator(config.self == 0
                         ? std::make_unique<BarrierCoordinator>(peers.size(), config.barrier_timeout)
                         : nullptr),
-          server(store, config.bind_address, peers[config.self].port, coordinator.get()),
+          server(store, config.bind_address, peers[config.self].port, coordinator.get(), config.rpc_timeout),
           client(config.rpc_timeout),
           replicator(make_replicator(config, store, client, peers)) {}
 
@@ -129,42 +151,27 @@ namespace pgaslite {
         return it->second;
       }
 
+      // On timeout every survivor's error names the processes that did not arrive: process 0
+      // builds the message itself, the others receive it in the Barrier RPC status.
       void barrier() {
         const auto epoch = ++barrier_epoch;
         if (coordinator) {
-          if (!coordinator->arrive(epoch)) {
-            fail(ErrorCode::timeout, "barrier timed out waiting for other processes");
+          if (const auto missing = coordinator->arrive(epoch, config.self)) {
+            fail(ErrorCode::timeout, barrier_timeout_message(*missing));
           }
           return;
         }
-        client.barrier(peers[0].host, peers[0].port, epoch, config.barrier_timeout + config.rpc_timeout);
+        try {
+          client.barrier(peers[0].host, peers[0].port, epoch, config.self,
+                         config.barrier_timeout + config.rpc_timeout);
+        } catch (const TransportError& e) {
+          throw Error(code_for(e.code()), std::string("barrier coordinator (process 0): ") + e.what());
+        }
       }
     };
 
     std::shared_mutex state_mutex;
     std::unique_ptr<State> state;
-
-    ErrorCode code_for(StoreErrc code) {
-      switch (code) {
-        case StoreErrc::invalid_argument: return ErrorCode::invalid;
-        case StoreErrc::already_exists: return ErrorCode::invalid;
-        case StoreErrc::not_found: return ErrorCode::not_found;
-        case StoreErrc::out_of_range: return ErrorCode::out_of_range;
-      }
-      return ErrorCode::internal;
-    }
-
-    ErrorCode code_for(TransportErrc code) {
-      switch (code) {
-        case TransportErrc::invalid_argument: return ErrorCode::invalid;
-        case TransportErrc::not_found: return ErrorCode::not_found;
-        case TransportErrc::out_of_range: return ErrorCode::out_of_range;
-        case TransportErrc::unavailable: return ErrorCode::unavailable;
-        case TransportErrc::timeout: return ErrorCode::timeout;
-        case TransportErrc::other: return ErrorCode::internal;
-      }
-      return ErrorCode::internal;
-    }
 
     // Internal errors never cross the public API.
     [[noreturn]] void rethrow_public(std::exception_ptr error) {

@@ -7,12 +7,13 @@ each RPC.
 ## Current scope
 
 The project is being restructured into a two-level PGAS library (shared memory
-within a host, replication across hosts); see `docs/design-plan.md` for the
+within a host through one segment per process, a single owner per block
+across hosts); see `docs/design-plan.md` for the
 design and build order.
 
 The public API is `include/pgaslite/pgaslite.hpp` (`initialize`, `finalize`,
 `process_id`, `num_processes`, `barrier`, `quiet`, `register_block`,
-`release_block`, `block_metadata`, `read`, `write`), implemented in
+`release_block`, `block_metadata`, `read`, `write`, `compare_exchange`), implemented in
 `src/pgaslite.cpp`. Reads and writes go through a `Replicator` strategy
 (`src/strategies/`), chosen from `Config::strategy`. Only
 `AccessMode::grpc_only` with `Strategy::baseline` is implemented: each process
@@ -44,11 +45,46 @@ Requires a C++17 compiler, CMake, gRPC C++, and Protocol Buffers. CMake invokes
 
 In VS Code, select the MSYS2 UCRT64 compiler kit, build the `all` target, then
 run **CMake: Run Tests**. The tests are `pgaslite_tests`,
-`pgaslite_transport_tests`, `pgaslite_network_tests`, `pgaslite_api_tests` and
-`pgaslite_conformance_tests`; they run on loopback. `pgaslite_api_tests` and
-`pgaslite_conformance_tests` fork one OS process per PGAS process and are not
-built on Windows. The conformance tests run the same cases against every
-implemented strategy.
+`pgaslite_transport_tests`, `pgaslite_network_tests`, `pgaslite_barrier_tests`,
+`pgaslite_api_tests`, `pgaslite_conformance_tests`, `pgaslite_failure_tests`
+and `pgaslite_bench_smoke`; they run on loopback. The API, conformance and
+failure tests fork one OS process per PGAS process and, like the benchmark
+smoke test, are not built on Windows. The conformance tests run the same cases
+against every implemented strategy; the failure tests kill or stop one of
+three processes and check that the survivors get bounded `unavailable` /
+`timeout` errors and a barrier error naming the missing process.
+
+## Benchmark
+
+`pgaslite_bench` measures read, write and `compare_exchange` latency through
+the public API. Start one instance per process with the same `--peers` list
+and a different `--self`:
+
+```
+pgaslite_bench --peers 10.0.0.1:7700,10.0.0.2:7700,10.0.0.3:7700 --self 0 \
+               --op mixed --mix 95 --local 50 --size 64 --ops 20000 --warmup 1000 \
+               --csv out.csv
+```
+
+| Flag | Meaning (default) |
+|---|---|
+| `--op read\|write\|cas\|mixed` | Operation; `mixed` uses `--mix` (mixed) |
+| `--mix PCT` | Read percentage for `--op mixed` (95) |
+| `--local PCT` | Share of operations on the block homed on this process; the rest go to blocks homed elsewhere, chosen uniformly (50) |
+| `--size BYTES` | Bytes per read/write; `cas` is always 8 (64) |
+| `--ops N`, `--warmup N` | Timed and untimed operations (10000, 1000) |
+| `--csv FILE` | Append results; a header is written if the file is new |
+| `--bind ADDR` | Server listen address (0.0.0.0) |
+
+Every process registers one block homed on itself; there is a barrier before
+and after the timed section. Results are reported per operation type, split
+into `local` and `remote`, plus an `all` row. CSV columns: `mode, strategy,
+processes, self, op, locality, size, ops, p50_us, p99_us, mean_us,
+ops_per_s`. For `local`/`remote` rows `ops_per_s` is operations divided by the
+time spent in them; for the `all` row it is operations divided by the
+wall-clock time of the timed section. When several processes share a machine,
+give each its own `--csv` file. `scripts/bench_smoke.sh` runs three processes
+on loopback (`ctest -R bench`).
 
 ## Demos
 

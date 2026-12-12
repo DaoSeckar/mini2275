@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -45,7 +46,7 @@ namespace pgaslite {
                                      std::uint64_t offset, std::uint64_t expected, std::uint64_t desired);
       // Waits for the server to come up, so it can be the first call to a peer.
       void barrier(const std::string& host, std::uint16_t port, std::uint64_t epoch,
-                   std::chrono::milliseconds timeout);
+                   std::size_t process_id, std::chrono::milliseconds timeout);
     private:
       struct Impl;
       std::unique_ptr<Impl> impl_;

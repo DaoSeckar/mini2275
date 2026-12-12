@@ -9,9 +9,11 @@
 
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace pgaslite {
   namespace {
@@ -82,8 +84,14 @@ namespace pgaslite {
           if (!barrier_) {
             return {grpc::StatusCode::UNIMPLEMENTED, "this process does not coordinate barriers"};
           }
-          if (!barrier_->arrive(request->epoch())) {
-            return {grpc::StatusCode::DEADLINE_EXCEEDED, "barrier timed out waiting for other processes"};
+          std::optional<std::vector<std::size_t>> missing;
+          try {
+            missing = barrier_->arrive(request->epoch(), request->process_id());
+          } catch (const std::invalid_argument& error) {
+            return {grpc::StatusCode::INVALID_ARGUMENT, error.what()};
+          }
+          if (missing) {
+            return {grpc::StatusCode::DEADLINE_EXCEEDED, barrier_timeout_message(*missing)};
           }
           return grpc::Status::OK;
         }
@@ -117,14 +125,17 @@ namespace pgaslite {
     RegionServiceImpl service;
     std::string address;
     std::uint16_t requested_port;
+    std::chrono::milliseconds shutdown_grace;
     std::uint16_t actual_port = 0;
     std::mutex lifecycle_mutex;
     std::unique_ptr<grpc::Server> server;
 
-    Impl(BlockStore& store, std::string address, std::uint16_t port, BarrierCoordinator* barrier) :
+    Impl(BlockStore& store, std::string address, std::uint16_t port, BarrierCoordinator* barrier,
+         std::chrono::milliseconds shutdown_grace) :
       service(store, barrier),
       address(std::move(address)),
-      requested_port(port) {
+      requested_port(port),
+      shutdown_grace(shutdown_grace) {
       if (this->address.empty()) {
         this->address = "0.0.0.0";
       }
@@ -132,8 +143,8 @@ namespace pgaslite {
   };
 
   Server::Server(BlockStore& store, std::string address, std::uint16_t port,
-                 BarrierCoordinator* barrier) :
-    impl_(new Impl(store, std::move(address), port, barrier)) {}
+                 BarrierCoordinator* barrier, std::chrono::milliseconds shutdown_grace) :
+    impl_(new Impl(store, std::move(address), port, barrier, shutdown_grace)) {}
 
   Server::~Server(){
     stop();
@@ -166,7 +177,7 @@ namespace pgaslite {
     if (!impl_->server) {
       return;
     }
-    impl_->server->Shutdown();
+    impl_->server->Shutdown(std::chrono::system_clock::now() + impl_->shutdown_grace);
     impl_->server->Wait();
     impl_->server.reset();
   }
