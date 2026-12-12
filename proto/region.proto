@@ -3,6 +3,7 @@ syntax = "proto3";
 package pgaslite.rpc;
 
 service RegionService {
+  rpc Ping(PingRequest) returns (PingReply);
   rpc Put(PutRequest) returns (PutReply);
   rpc Get(GetRequest) returns (GetReply);
   rpc Exchange(ReplicaRequest) returns (ReplicaResponse);
@@ -110,4 +111,52 @@ message Peer {
   string process_id = 1;
   string host = 2;
   uint32 port = 3;
+}
+
+message PingRequest {}
+message PingReply { string instance_id = 1; }
+
+// Startup-only control plane, on a separate port from RegionService.
+service MembershipService {
+  rpc Ping(PingRequest) returns (PingReply);
+  rpc GetMembership(MembershipRequest) returns (MembershipSnapshot);
+  rpc RegisterProcess(Registration) returns (MembershipSnapshot);
+  rpc AcknowledgeRoster(MembershipRequest) returns (MembershipSnapshot);
+  rpc Ready(MembershipRequest) returns (MembershipSnapshot);
+  rpc AbortStartup(MembershipRequest) returns (MembershipSnapshot);
+}
+message Member {
+  string instance_id = 1;
+  uint32 rank = 2;
+  string host = 3;
+  uint32 membership_port = 4;
+  uint32 data_port = 5;
+}
+message Registration {
+  string run_id = 1;
+  uint32 protocol_version = 2;
+  Member member = 3;
+}
+message MembershipRequest {
+  string run_id = 1;
+  string instance_id = 2;
+  string roster_digest = 3;
+  string reason = 4;
+}
+message MembershipSnapshot {
+  enum Phase {
+    FORMING = 0;
+    FROZEN = 1;
+    START_DATA = 2;
+    RUNNING = 3;
+    ABORTED = 4;
+  }
+  string run_id = 1;
+  uint32 protocol_version = 2;
+  uint32 expected_processes = 3;
+  repeated Member members = 4;
+  string roster_digest = 5;
+  Phase phase = 6;
+  string reason = 7;
+  uint64 block_size = 8;
 }

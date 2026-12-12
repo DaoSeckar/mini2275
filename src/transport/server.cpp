@@ -46,6 +46,11 @@ namespace pgaslite {
         RegionServiceImpl(BlockStore& store, BarrierCoordinator* barrier)
           : store_(store), barrier_(barrier) {}
 
+        grpc::Status Ping(grpc::ServerContext*, const rpc::PingRequest*,
+                          rpc::PingReply*) override {
+          return grpc::Status::OK;
+        }
+
         grpc::Status Put(grpc::ServerContext*,
                          const rpc::PutRequest* request,
                          rpc::PutReply*) override {
@@ -146,6 +151,7 @@ namespace pgaslite {
     }
 
     grpc::ServerBuilder builder;
+    builder.AddChannelArgument("grpc.so_reuseport", 0);
     apply_message_limits(builder);
     int selected_port = 0;
     builder.AddListeningPort(endpoint_for(impl_->address, impl_->requested_port),
