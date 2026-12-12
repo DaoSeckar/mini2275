@@ -123,10 +123,11 @@ namespace pgaslite {
 
     std::unique_ptr<Replicator> make_replicator(const Config& config, BlockStore& store, Client& client,
                                                 shm::LocalPeers& local_peers,
-                                                const std::vector<PeerAddress>& peers) {
+                                                const std::vector<PeerAddress>& peers,
+                                                void* own_segment) {
       switch (config.strategy) {
         case Strategy::baseline:
-          return make_baseline(store, client, local_peers, peers, config.self);
+          return make_baseline(store, client, local_peers, peers, config.self, own_segment);
         case Strategy::primary_backup:
         case Strategy::quorum:
         case Strategy::full_replication:
@@ -215,7 +216,10 @@ namespace pgaslite {
           server(*storage.store, config.bind_address, peers[config.self].port, coordinator.get(),
                  config.rpc_timeout),
           client(config.rpc_timeout),
-          replicator(make_replicator(config, *storage.store, client, local_peers, peers)) {}
+          replicator(make_replicator(config, *storage.store, client, local_peers, peers,
+                                     storage.segment_store != nullptr
+                                       ? storage.segment_store->segment_data()
+                                       : nullptr)) {}
 
       ~State() {
         local_peers.clear();

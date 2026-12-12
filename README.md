@@ -13,24 +13,27 @@ design and build order.
 
 The public API is `include/pgaslite/pgaslite.hpp` (`initialize`, `finalize`,
 `process_id`, `num_processes`, `barrier`, `quiet`, `register_block`,
-`release_block`, `block_metadata`, `read`, `write`, `compare_exchange`), implemented in
-`src/pgaslite.cpp`. Reads and writes go through a `Replicator` strategy
-(`src/strategies/`), chosen from `Config::strategy`. Only
-`AccessMode::grpc_only` with `Strategy::baseline` is implemented: each process
-stores the blocks it is home to, and accesses to other processes' blocks are
-gRPC calls. `initialize`, `finalize`,
-`register_block` and `release_block` are collective and include a barrier,
-which process 0 coordinates.
+`release_block`, `block_metadata`, `read`, `write`, `compare_exchange`),
+implemented in `src/pgaslite.cpp`. Distribution is `Strategy::baseline` (one
+home per block). Access mode is `Config::mode`:
 
-The internal network layer is in place:
+- **Mode A** (`grpc_only`): every non-own access is gRPC (including same-host
+  loopback).
+- **Mode B** (`shared_memory`): each process owns a shared segment; same-host
+  peers `memcpy` under a per-block lock (0 data RPCs); other hosts still use
+  gRPC. Own-home and same-host ops use `Block::data_offset` (no name-map on
+  the hot path).
 
-- `src/store/`: `BlockStore` interface and `HeapStore` (in-process blocks).
-- `src/strategies/`: `Replicator` interface, replica placement
-  (`(home + i) % n`), and `baseline` (one copy on the home). Strategies use
-  only `BlockStore` and `Client`, never gRPC directly.
-- `src/transport/`: `Server` (the `RegionService` gRPC handlers over a
-  `BlockStore`) and `Client` (channel cache, `put`/`get` with deadlines).
-- `src/common/`: shared size limits, endpoint formatting, channel setup.
+`initialize`, `finalize`, `register_block` and `release_block` are collective
+and include a barrier coordinated by process 0.
+
+Layout:
+
+- `src/store/`: `HeapStore` (Mode A) and `SegmentStore` (Mode B).
+- `src/shm/`: segment layout, block lock, `LocalPeers`.
+- `src/strategies/`: `baseline` (own / same-host / remote).
+- `src/transport/`: gRPC `Server` / `Client`.
+- `src/common/`: size limits, endpoints, barrier coordinator.
 
 The older `Node` API (`src/pgas.cpp`) is a thin wrapper over the same layer
 and is kept for the original examples. `PeerTransport`
@@ -40,51 +43,106 @@ material for the replication strategies.
 
 ## Build and tests
 
-Requires a C++17 compiler, CMake, gRPC C++, and Protocol Buffers. CMake invokes
-`protoc` and `grpc_cpp_plugin` to generate the service code.
+Requires a C++17 compiler, CMake, gRPC C++, and Protocol Buffers
+(`brew install cmake grpc protobuf` on macOS). From the repo root:
 
-In VS Code, select the MSYS2 UCRT64 compiler kit, build the `all` target, then
-run **CMake: Run Tests**. The tests are `pgaslite_tests`,
-`pgaslite_transport_tests`, `pgaslite_network_tests`, `pgaslite_barrier_tests`,
-`pgaslite_api_tests`, `pgaslite_conformance_tests`, `pgaslite_failure_tests`
-and `pgaslite_bench_smoke`; they run on loopback. The API, conformance and
-failure tests fork one OS process per PGAS process and, like the benchmark
-smoke test, are not built on Windows. The conformance tests run the same cases
-against every implemented strategy; the failure tests kill or stop one of
-three processes and check that the survivors get bounded `unavailable` /
-`timeout` errors and a barrier error naming the missing process.
+```bash
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The binary is `build/pgaslite_bench`. POSIX-only suites (API, conformance,
+failure, segment/Mode B, bench smoke) are skipped on Windows. Conformance
+loops Mode A and Mode B; failure tests check bounded `unavailable` /
+`timeout` and barriers that name the missing process.
 
 ## Benchmark
 
-`pgaslite_bench` measures read, write and `compare_exchange` latency through
-the public API. Start one instance per process with the same `--peers` list
-and a different `--self`:
+`pgaslite_bench` measures read, write and `compare_exchange` latency. Start
+**one OS process per PGAS process** with the same `--peers` and a different
+`--self` (background with `&`, then `wait`). Give each process its own
+`--csv` file.
 
+Locality classes in the CSV:
+
+| `locality` | Meaning |
+|---|---|
+| `local` | Block homed on this process |
+| `same_host` | Block homed on another process on the same node (Mode A: gRPC loopback; Mode B: shared-memory `memcpy`) |
+| `remote` | Block homed on another node (always gRPC) |
+| `all` | Every timed op in the run |
+
+### Quick run (both modes)
+
+```bash
+cmake -S . -B build && cmake --build build -j --target pgaslite_bench
+./scripts/run_bench_modes.sh
+# CSVs under ./bench_out/  (mode_a-p*.csv, mode_b-p*.csv)
 ```
-pgaslite_bench --peers 10.0.0.1:7700,10.0.0.2:7700,10.0.0.3:7700 --self 0 \
-               --op mixed --mix 95 --local 50 --size 64 --ops 20000 --warmup 1000 \
-               --csv out.csv
+
+Or only the ctest smoke: `ctest --test-dir build -R pgaslite_bench_smoke --output-on-failure`.
+
+### Mode A (`grpc_only`) — loopback example
+
+Three processes, each treated as its own host (`--procs-per-host 1`), so
+non-local traffic is `remote` gRPC:
+
+```bash
+mkdir -p bench_out
+PEERS=127.0.0.1:7700,127.0.0.1:7701,127.0.0.1:7702
+
+./build/pgaslite_bench --peers "$PEERS" --self 0 --bind 127.0.0.1 \
+  --mode grpc_only --procs-per-host 1 --local 50 --same-host 0 \
+  --op mixed --ops 2000 --warmup 200 --csv bench_out/a-p0.csv &
+./build/pgaslite_bench --peers "$PEERS" --self 1 --bind 127.0.0.1 \
+  --mode grpc_only --procs-per-host 1 --local 50 --same-host 0 \
+  --op mixed --ops 2000 --warmup 200 --csv bench_out/a-p1.csv &
+./build/pgaslite_bench --peers "$PEERS" --self 2 --bind 127.0.0.1 \
+  --mode grpc_only --procs-per-host 1 --local 50 --same-host 0 \
+  --op mixed --ops 2000 --warmup 200 --csv bench_out/a-p2.csv &
+wait
+cat bench_out/a-p0.csv
 ```
+
+### Mode B (`shared_memory`) — loopback example
+
+Four processes, two per host (`--procs-per-host 2`): `local`, `same_host`
+(shared segment), and `remote` (gRPC). Use the same `--job` on every process:
+
+```bash
+mkdir -p bench_out
+PEERS=127.0.0.1:7800,127.0.0.1:7801,127.0.0.1:7802,127.0.0.1:7803
+JOB=pgl$$
+
+for s in 0 1 2 3; do
+  ./build/pgaslite_bench --peers "$PEERS" --self $s --bind 127.0.0.1 \
+    --mode shared_memory --procs-per-host 2 --job "$JOB" \
+    --local 50 --same-host 25 \
+    --op mixed --ops 2000 --warmup 200 --csv bench_out/b-p$s.csv &
+done
+wait
+cat bench_out/b-p0.csv
+```
+
+### Flags
 
 | Flag | Meaning (default) |
 |---|---|
+| `--mode grpc_only\|shared_memory` | Access mode (`grpc_only`) |
 | `--op read\|write\|cas\|mixed` | Operation; `mixed` uses `--mix` (mixed) |
 | `--mix PCT` | Read percentage for `--op mixed` (95) |
-| `--local PCT` | Share of operations on the block homed on this process; the rest go to blocks homed elsewhere, chosen uniformly (50) |
+| `--local PCT` | Share of operations on the block homed on this process (50) |
+| `--same-host PCT` | Share on same-host peers (not self); remainder is remote. If omitted, non-local homes are uniform over every other process |
+| `--procs-per-host N` | Group consecutive peers into nodes of size N. Omit to use the host part of each `--peers` entry |
+| `--job NAME`, `--segment-size BYTES` | Mode B segment prefix and size (`pgl`, 64 MiB) |
 | `--size BYTES` | Bytes per read/write; `cas` is always 8 (64) |
 | `--ops N`, `--warmup N` | Timed and untimed operations (10000, 1000) |
 | `--csv FILE` | Append results; a header is written if the file is new |
 | `--bind ADDR` | Server listen address (0.0.0.0) |
 
-Every process registers one block homed on itself; there is a barrier before
-and after the timed section. Results are reported per operation type, split
-into `local` and `remote`, plus an `all` row. CSV columns: `mode, strategy,
-processes, self, op, locality, size, ops, p50_us, p99_us, mean_us,
-ops_per_s`. For `local`/`remote` rows `ops_per_s` is operations divided by the
-time spent in them; for the `all` row it is operations divided by the
-wall-clock time of the timed section. When several processes share a machine,
-give each its own `--csv` file. `scripts/bench_smoke.sh` runs three processes
-on loopback (`ctest -R bench`).
+CSV columns: `mode,strategy,processes,self,op,locality,size,ops,p50_us,p99_us,mean_us,ops_per_s`.
+Latencies are microseconds; `ops` is the number of timed calls in that row.
 
 ## Demos
 

@@ -1,0 +1,9 @@
+process 0 of 4, mode shared_memory, op mixed, local 50%, same-host 25%, procs-per-host 2, reads 95%
+op     where          size     ops     p50_us     p99_us    mean_us       ops/s
+read   local            64     956       0.04       0.54       0.10  10490623.2
+read   same_host        64     469       0.08       0.79       0.13   7529540.2
+read   remote           64     475     117.42     215.46     124.50      8032.1
+write  local            64      44       0.08       0.79       0.12   8568646.5
+write  same_host        64      31       0.08       0.46       0.13   7667573.6
+write  remote           64      25     106.96     170.17     108.25      9237.7
+mixed  all              64    2000       0.08     191.96      31.00     32210.3

@@ -1,0 +1,8 @@
+mode,strategy,processes,self,op,locality,size,ops,p50_us,p99_us,mean_us,ops_per_s
+shared_memory,baseline,4,1,read,local,64,952,0.04,0.67,0.12,8296874.7
+shared_memory,baseline,4,1,read,same_host,64,472,0.04,0.62,0.10,9623814.9
+shared_memory,baseline,4,1,read,remote,64,476,116.50,213.92,122.28,8177.7
+shared_memory,baseline,4,1,write,local,64,48,0.08,1.62,0.14,6980802.8
+shared_memory,baseline,4,1,write,same_host,64,28,0.12,0.67,0.15,6711409.4
+shared_memory,baseline,4,1,write,remote,64,24,125.62,171.12,120.66,8287.6
+shared_memory,baseline,4,1,mixed,all,64,2000,0.08,185.25,30.64,32590.1

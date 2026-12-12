@@ -1,0 +1,7 @@
+process 0 of 3, mode grpc_only, op mixed, local 50%, same-host 0%, procs-per-host 1, reads 95%
+op     where          size     ops     p50_us     p99_us    mean_us       ops/s
+read   local            64     945       0.12       0.96       0.18   5473596.4
+read   remote           64     955     104.04     212.29     112.12      8919.0
+write  local            64      55       0.21       0.38       0.22   4489063.0
+write  remote           64      45     100.83     210.12     111.65      8956.4
+mixed  all              64    2000       8.54     202.83      56.14     17797.0

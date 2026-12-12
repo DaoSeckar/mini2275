@@ -42,8 +42,10 @@ namespace pgaslite {
   };
 
   // The store, local peers, client and peers' servers must outlive the replicator.
-  // Mode A passes an empty LocalPeers (is_local always false).
+  // Mode A passes an empty LocalPeers (is_local always false) and a null own_segment.
+  // Mode B passes this process's segment base so own-home ops use data_offset (no name map).
   std::unique_ptr<Replicator> make_baseline(BlockStore& store, Client& client,
                                             shm::LocalPeers& local_peers,
-                                            std::vector<PeerAddress> peers, std::size_t self);
+                                            std::vector<PeerAddress> peers, std::size_t self,
+                                            void* own_segment = nullptr);
 }

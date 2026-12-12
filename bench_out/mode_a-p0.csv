@@ -1,0 +1,6 @@
+mode,strategy,processes,self,op,locality,size,ops,p50_us,p99_us,mean_us,ops_per_s
+grpc_only,baseline,3,0,read,local,64,945,0.12,0.96,0.18,5473596.4
+grpc_only,baseline,3,0,read,remote,64,955,104.04,212.29,112.12,8919.0
+grpc_only,baseline,3,0,write,local,64,55,0.21,0.38,0.22,4489063.0
+grpc_only,baseline,3,0,write,remote,64,45,100.83,210.12,111.65,8956.4
+grpc_only,baseline,3,0,mixed,all,64,2000,8.54,202.83,56.14,17797.0
