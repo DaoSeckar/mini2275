@@ -1,6 +1,6 @@
 #pragma once
 
-#include "block_store.hpp"
+#include "memory/block_memory.hpp"
 #include <cstdint>
 #include <shared_mutex>
 #include <string>
@@ -8,7 +8,8 @@
 #include <vector>
 
 namespace pgaslite {
-  class HeapStore : public BlockStore {
+  // The process-local memory implementation used by the gRPC server.
+  class HeapStore : public BlockMemory {
     public:
       void create_block(const std::string& block_name, std::uint64_t size) override;
       void write(const std::string& block_name, std::uint64_t offset, const std::string& write_data) override;

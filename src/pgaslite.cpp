@@ -2,6 +2,7 @@
 
 #include "common/barrier.hpp"
 #include "common/limits.hpp"
+#include "index/block_index.hpp"
 #include "store/heap_store.hpp"
 #include "strategies/placement.hpp"
 #include "strategies/replicator.hpp"
@@ -12,7 +13,6 @@
 #include <atomic>
 #include <exception>
 #include <memory>
-#include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -122,10 +122,7 @@ namespace pgaslite {
       std::unique_ptr<Replicator> replicator;
       std::atomic<std::uint64_t> barrier_epoch{0};
 
-      std::mutex blocks_mutex;
-      std::unordered_map<std::uint64_t, Block> blocks;
-      std::unordered_map<std::string, std::uint64_t> ids;
-      std::uint64_t next_id = 1;
+      BlockIndex index;
 
       State(Config cfg, std::vector<PeerAddress> addresses)
         : config(std::move(cfg)),
@@ -143,12 +140,7 @@ namespace pgaslite {
       }
 
       Block lookup(BlockHandle handle) {
-        std::lock_guard<std::mutex> lock(blocks_mutex);
-        const auto it = blocks.find(handle.id);
-        if (it == blocks.end()) {
-          fail(ErrorCode::not_found, "unknown block handle");
-        }
-        return it->second;
+        return index.lookup(handle);
       }
 
       // On timeout every survivor's error names the processes that did not arrive: process 0
@@ -241,6 +233,12 @@ namespace pgaslite {
     }
   }
 
+  // Used only after a failed LAN startup; no collective operation is safe then.
+  void discard_runtime_after_startup_failure() {
+    std::unique_lock<std::shared_mutex> lock(state_mutex);
+    state.reset();
+  }
+
   std::size_t process_id() {
     return with_state([](State& s) { return s.config.self; });
   }
@@ -272,25 +270,20 @@ namespace pgaslite {
         fail(ErrorCode::invalid, "block home must be less than num_processes()");
       }
 
+      const Block block{name, size, owner};
+      const auto existing = s.index.find(name);
       BlockHandle handle{};
-      {
-        std::lock_guard<std::mutex> lock(s.blocks_mutex);
-        const auto existing = s.ids.find(name);
-        if (existing != s.ids.end()) {
-          const auto& block = s.blocks.at(existing->second);
-          if (block.size != size || block.home != owner) {
-            fail(ErrorCode::invalid, "block '" + name + "' is already registered with a different size or home");
-          }
-          handle.id = existing->second;
-        } else {
-          const Block block{name, size, owner};
-          if (s.stores(block)) {
-            s.store.create_block(name, size);
-          }
-          handle.id = s.next_id++;
-          s.blocks.emplace(handle.id, block);
-          s.ids.emplace(name, handle.id);
+      if (existing) {
+        handle = *existing;
+        const auto current = s.index.lookup(handle);
+        if (current.size != size || current.home != owner) {
+          fail(ErrorCode::invalid, "block '" + name + "' is already registered with a different size or home");
         }
+      } else {
+        if (s.stores(block)) {
+          s.store.create_block(name, size);
+        }
+        handle = s.index.register_block(block);
       }
       // Every replica must have created the block before anyone accesses it.
       s.barrier();
@@ -303,11 +296,7 @@ namespace pgaslite {
       const auto block = s.lookup(handle);
       // Every process must be done with the block before the replicas free it.
       s.barrier();
-      {
-        std::lock_guard<std::mutex> lock(s.blocks_mutex);
-        s.blocks.erase(handle.id);
-        s.ids.erase(block.name);
-      }
+      s.index.release(handle);
       if (s.stores(block)) {
         s.store.remove_block(block.name);
       }

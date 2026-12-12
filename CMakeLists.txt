@@ -42,6 +42,9 @@ add_library(pgaslite
     src/pgas.cpp
     src/transport.cpp
     src/common/net.cpp
+    src/index/block_index.cpp
+    src/membership/coordinator.cpp
+    src/membership/bootstrap.cpp
     src/store/heap_store.cpp
     src/strategies/baseline.cpp
     src/transport/server.cpp
@@ -106,6 +109,14 @@ if(PGASLITE_BUILD_TESTS)
     add_executable(pgaslite_barrier_tests tests/barrier_tests.cpp)
     pgaslite_use_internals(pgaslite_barrier_tests)
     add_test(NAME pgaslite_barrier_tests COMMAND pgaslite_barrier_tests)
+    
+    add_executable(pgaslite_index_tests tests/index_tests.cpp)
+    pgaslite_use_internals(pgaslite_index_tests)
+    add_test(NAME pgaslite_index_tests COMMAND pgaslite_index_tests)
+
+    add_executable(pgaslite_membership_tests tests/membership_tests.cpp)
+    pgaslite_use_internals(pgaslite_membership_tests)
+    add_test(NAME pgaslite_membership_tests COMMAND pgaslite_membership_tests)
 
     if(NOT WIN32)
         add_executable(pgaslite_api_tests tests/api_tests.cpp)
@@ -127,6 +138,8 @@ if(PGASLITE_BUILD_TESTS)
 endif()
 
 if(PGASLITE_BUILD_EXAMPLES)
+    add_executable(pgaslite_lan_demo examples/lan_demo.cpp)
+    target_link_libraries(pgaslite_lan_demo PRIVATE pgaslite::pgaslite)
     add_executable(pgaslite_example examples/basic.cpp)
     target_link_libraries(pgaslite_example PRIVATE pgaslite::pgaslite)
 
@@ -162,6 +175,17 @@ if(PGASLITE_BUILD_BENCH)
 endif()
 
 include(GNUInstallDirs)
+if(PGASLITE_BUILD_TESTS AND PGASLITE_BUILD_EXAMPLES)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME pgaslite_lan_startup_tests
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/lan_startup_tests.py"
+                    $<TARGET_FILE:pgaslite_lan_demo>)
+        set_tests_properties(pgaslite_lan_startup_tests PROPERTIES TIMEOUT 120)
+    else()
+        message(STATUS "Python3 not found: LAN subprocess tests are not registered")
+    endif()
+endif()
 install(TARGETS pgaslite EXPORT pgasliteTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
