@@ -24,6 +24,11 @@ struct Config {
     int read_quorum = 1;              // R
     std::chrono::milliseconds rpc_timeout{5000};
     std::chrono::milliseconds barrier_timeout{30000};
+
+    // Mode B only. Empty nodes = host part of each peers[i] entry.
+    std::vector<std::string> nodes;   // node of each peer; same-node processes share segments
+    std::string job = "pgl";          // segment name prefix (macOS name limit is 31 chars)
+    std::size_t segment_size = 64u << 20;   // bytes per process
 };
 
 struct BlockHandle { std::uint64_t id; };

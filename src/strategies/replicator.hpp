@@ -10,6 +10,10 @@ namespace pgaslite {
   class BlockStore;
   class Client;
 
+  namespace shm {
+    class LocalPeers;
+  }
+
   struct PeerAddress {
     std::string host;
     std::uint16_t port;
@@ -19,6 +23,8 @@ namespace pgaslite {
     std::string name;
     std::size_t size;
     std::size_t home;
+    // Offset of the block's data in its home's shared segment (Mode B). Unused in Mode A.
+    std::uint64_t data_offset = 0;
   };
 
   // Implementations must be thread-safe. Callers check the range and pass n > 0
@@ -35,7 +41,9 @@ namespace pgaslite {
                                              std::uint64_t expected, std::uint64_t desired) = 0;
   };
 
-  // The store, the client and the peers' servers must outlive the replicator.
+  // The store, local peers, client and peers' servers must outlive the replicator.
+  // Mode A passes an empty LocalPeers (is_local always false).
   std::unique_ptr<Replicator> make_baseline(BlockStore& store, Client& client,
+                                            shm::LocalPeers& local_peers,
                                             std::vector<PeerAddress> peers, std::size_t self);
 }

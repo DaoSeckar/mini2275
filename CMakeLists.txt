@@ -46,6 +46,7 @@ add_library(pgaslite
     src/membership/coordinator.cpp
     src/membership/bootstrap.cpp
     src/store/heap_store.cpp
+    src/store/segment_store.cpp
     src/strategies/baseline.cpp
     src/transport/server.cpp
     src/transport/client.cpp
@@ -72,7 +73,10 @@ target_link_libraries(pgaslite
 if(WIN32)
     set_target_properties(pgaslite PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 else()
-    target_sources(pgaslite PRIVATE src/platform/shared_segment_posix.cpp)
+    target_sources(pgaslite PRIVATE
+        src/platform/shared_segment_posix.cpp
+        src/shm/local_peers.cpp
+    )
     if(NOT APPLE)
         target_link_libraries(pgaslite PRIVATE rt)
     endif()
@@ -134,6 +138,22 @@ if(PGASLITE_BUILD_TESTS)
         add_executable(pgaslite_segment_tests tests/segment_tests.cpp)
         pgaslite_use_internals(pgaslite_segment_tests)
         add_test(NAME pgaslite_segment_tests COMMAND pgaslite_segment_tests)
+
+        add_executable(pgaslite_layout_tests tests/layout_tests.cpp)
+        pgaslite_use_internals(pgaslite_layout_tests)
+        add_test(NAME pgaslite_layout_tests COMMAND pgaslite_layout_tests)
+
+        add_executable(pgaslite_lock_tests tests/lock_tests.cpp)
+        pgaslite_use_internals(pgaslite_lock_tests)
+        add_test(NAME pgaslite_lock_tests COMMAND pgaslite_lock_tests)
+
+        add_executable(pgaslite_mode_b_tests tests/mode_b_tests.cpp)
+        target_link_libraries(pgaslite_mode_b_tests PRIVATE pgaslite::pgaslite)
+        add_test(NAME pgaslite_mode_b_tests COMMAND pgaslite_mode_b_tests)
+
+        add_executable(pgaslite_mode_b_failure_tests tests/mode_b_failure_tests.cpp)
+        pgaslite_use_internals(pgaslite_mode_b_failure_tests)
+        add_test(NAME pgaslite_mode_b_failure_tests COMMAND pgaslite_mode_b_failure_tests)
     endif()
 endif()
 

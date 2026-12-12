@@ -47,6 +47,11 @@ namespace pgaslite {
       // Waits for the server to come up, so it can be the first call to a peer.
       void barrier(const std::string& host, std::uint16_t port, std::uint64_t epoch,
                    std::size_t process_id, std::chrono::milliseconds timeout);
+
+      // Put/Get/CompareExchange calls only (not barrier). Used to assert Mode B same-host paths.
+      std::uint64_t data_rpc_count() const;
+      void reset_data_rpc_count();
+
     private:
       struct Impl;
       std::unique_ptr<Impl> impl_;

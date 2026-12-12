@@ -3,7 +3,11 @@
 #include "common/barrier.hpp"
 #include "common/limits.hpp"
 #include "index/block_index.hpp"
+#include "platform/shared_segment.hpp"
+#include "shm/layout.hpp"
+#include "shm/local_peers.hpp"
 #include "store/heap_store.hpp"
+#include "store/segment_store.hpp"
 #include "strategies/placement.hpp"
 #include "strategies/replicator.hpp"
 #include "transport/client.hpp"
@@ -17,6 +21,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace pgaslite {
   namespace {
@@ -55,9 +60,46 @@ namespace pgaslite {
       return {host, static_cast<std::uint16_t>(port)};
     }
 
+    std::vector<std::string> resolve_nodes(const Config& config, const std::vector<PeerAddress>& peers) {
+      if (config.nodes.empty()) {
+        std::vector<std::string> nodes;
+        nodes.reserve(peers.size());
+        for (const auto& peer : peers) {
+          nodes.push_back(peer.host);
+        }
+        return nodes;
+      }
+      if (config.nodes.size() != config.peers.size()) {
+        fail(ErrorCode::invalid, "Config::nodes must be empty or match Config::peers in size");
+      }
+      for (const auto& node : config.nodes) {
+        if (node.empty()) {
+          fail(ErrorCode::invalid, "Config::nodes entries must be non-empty");
+        }
+      }
+      return config.nodes;
+    }
+
+    void validate_mode_b(const Config& config, std::size_t process_count) {
+#ifdef _WIN32
+      fail(ErrorCode::unsupported, "AccessMode::shared_memory is not supported on Windows yet");
+#else
+      if (config.job.empty() || config.job.find('/') != std::string::npos) {
+        fail(ErrorCode::invalid, "Config::job must be non-empty and contain no '/'");
+      }
+      if (config.segment_size < sizeof(shm::SegmentHeader)) {
+        fail(ErrorCode::invalid, "Config::segment_size is too small for SegmentHeader");
+      }
+      const auto longest = shm::segment_name_for(config.job, process_count > 0 ? process_count - 1 : 0);
+      if (longest.size() > 31) {
+        fail(ErrorCode::invalid, "Config::job is too long for shared segment names (macOS 31-char limit)");
+      }
+#endif
+    }
+
     std::vector<PeerAddress> validate(const Config& config) {
-      if (config.mode != AccessMode::grpc_only) {
-        fail(ErrorCode::unsupported, "only AccessMode::grpc_only is implemented");
+      if (config.mode != AccessMode::grpc_only && config.mode != AccessMode::shared_memory) {
+        fail(ErrorCode::unsupported, "unknown AccessMode");
       }
       if (config.peers.empty()) {
         fail(ErrorCode::invalid, "Config::peers must list every process");
@@ -73,14 +115,18 @@ namespace pgaslite {
       for (const auto& peer : config.peers) {
         peers.push_back(parse_peer(peer));
       }
+      if (config.mode == AccessMode::shared_memory) {
+        validate_mode_b(config, peers.size());
+      }
       return peers;
     }
 
     std::unique_ptr<Replicator> make_replicator(const Config& config, BlockStore& store, Client& client,
+                                                shm::LocalPeers& local_peers,
                                                 const std::vector<PeerAddress>& peers) {
       switch (config.strategy) {
         case Strategy::baseline:
-          return make_baseline(store, client, peers, config.self);
+          return make_baseline(store, client, local_peers, peers, config.self);
         case Strategy::primary_backup:
         case Strategy::quorum:
         case Strategy::full_replication:
@@ -111,28 +157,77 @@ namespace pgaslite {
       return ErrorCode::internal;
     }
 
+    ErrorCode code_for(platform::SegmentErrc code) {
+      switch (code) {
+        case platform::SegmentErrc::invalid_argument: return ErrorCode::invalid;
+        case platform::SegmentErrc::already_exists: return ErrorCode::invalid;
+        case platform::SegmentErrc::not_found: return ErrorCode::internal;
+        case platform::SegmentErrc::system: return ErrorCode::internal;
+      }
+      return ErrorCode::internal;
+    }
+
+    struct Storage {
+      std::unique_ptr<BlockStore> store;
+      SegmentStore* segment_store = nullptr;
+      std::unique_ptr<shm::SymmetricAllocator> allocator;
+      std::string own_segment_name;
+
+      static Storage make(const Config& config, std::size_t process_count) {
+        Storage out;
+        if (config.mode != AccessMode::shared_memory) {
+          out.store = std::make_unique<HeapStore>();
+          return out;
+        }
+        out.own_segment_name = shm::segment_name_for(config.job, config.self);
+        auto segment = shm::create_or_reclaim(out.own_segment_name, config.segment_size,
+                                              static_cast<std::uint32_t>(config.self));
+        out.allocator = std::make_unique<shm::SymmetricAllocator>(process_count, segment->size());
+        auto owned = std::make_unique<SegmentStore>(std::move(segment));
+        out.segment_store = owned.get();
+        out.store = std::move(owned);
+        return out;
+      }
+    };
+
     struct State {
       Config config;
       std::vector<PeerAddress> peers;
-      HeapStore store;
+      std::vector<std::string> node_of;
+      Storage storage;
+      shm::LocalPeers local_peers;
       // Process 0 coordinates barriers; declared before the server that uses it.
       std::unique_ptr<BarrierCoordinator> coordinator;
       Server server;
       Client client;
       std::unique_ptr<Replicator> replicator;
       std::atomic<std::uint64_t> barrier_epoch{0};
-
       BlockIndex index;
 
-      State(Config cfg, std::vector<PeerAddress> addresses)
+      State(Config cfg, std::vector<PeerAddress> addresses, std::vector<std::string> nodes)
         : config(std::move(cfg)),
           peers(std::move(addresses)),
+          node_of(std::move(nodes)),
+          storage(Storage::make(config, peers.size())),
           coordinator(config.self == 0
                         ? std::make_unique<BarrierCoordinator>(peers.size(), config.barrier_timeout)
                         : nullptr),
-          server(store, config.bind_address, peers[config.self].port, coordinator.get(), config.rpc_timeout),
+          server(*storage.store, config.bind_address, peers[config.self].port, coordinator.get(),
+                 config.rpc_timeout),
           client(config.rpc_timeout),
-          replicator(make_replicator(config, store, client, peers)) {}
+          replicator(make_replicator(config, *storage.store, client, local_peers, peers)) {}
+
+      ~State() {
+        local_peers.clear();
+        storage.store.reset();
+        storage.segment_store = nullptr;
+        if (!storage.own_segment_name.empty()) {
+          try {
+            platform::SharedSegment::remove(storage.own_segment_name);
+          } catch (...) {
+          }
+        }
+      }
 
       bool stores(const Block& block) const {
         const auto set = replicator->replicas(block.home);
@@ -141,6 +236,18 @@ namespace pgaslite {
 
       Block lookup(BlockHandle handle) {
         return index.lookup(handle);
+      }
+
+      void map_local_peers() {
+        if (config.mode != AccessMode::shared_memory) {
+          return;
+        }
+        std::vector<std::string> names;
+        names.reserve(peers.size());
+        for (std::size_t i = 0; i < peers.size(); ++i) {
+          names.push_back(shm::segment_name_for(config.job, i));
+        }
+        local_peers.map_peers(config.self, node_of, names);
       }
 
       // On timeout every survivor's error names the processes that did not arrive: process 0
@@ -175,6 +282,8 @@ namespace pgaslite {
         throw Error(code_for(e.code()), e.what());
       } catch (const TransportError& e) {
         throw Error(code_for(e.code()), e.what());
+      } catch (const platform::SegmentError& e) {
+        throw Error(code_for(e.code()), e.what());
       } catch (const std::exception& e) {
         throw Error(ErrorCode::internal, e.what());
       }
@@ -202,14 +311,16 @@ namespace pgaslite {
 
   void initialize(const Config& config) {
     auto peers = validate(config);
+    auto nodes = resolve_nodes(config, peers);
     std::unique_lock<std::shared_mutex> lock(state_mutex);
     if (state) {
       fail(ErrorCode::invalid, "pgaslite is already initialized");
     }
     try {
-      auto created = std::make_unique<State>(config, std::move(peers));
+      auto created = std::make_unique<State>(config, std::move(peers), std::move(nodes));
       created->server.start();
       created->barrier();
+      created->map_local_peers();
       state = std::move(created);
     } catch (...) {
       rethrow_public(std::current_exception());
@@ -270,7 +381,7 @@ namespace pgaslite {
         fail(ErrorCode::invalid, "block home must be less than num_processes()");
       }
 
-      const Block block{name, size, owner};
+      Block block{name, size, owner, 0};
       const auto existing = s.index.find(name);
       BlockHandle handle{};
       if (existing) {
@@ -280,8 +391,19 @@ namespace pgaslite {
           fail(ErrorCode::invalid, "block '" + name + "' is already registered with a different size or home");
         }
       } else {
+        if (s.storage.allocator) {
+          try {
+            block.data_offset = s.storage.allocator->allocate(owner, size);
+          } catch (const Error& error) {
+            fail(error.code(), error.what());
+          }
+        }
         if (s.stores(block)) {
-          s.store.create_block(name, size);
+          if (s.storage.segment_store != nullptr) {
+            s.storage.segment_store->publish_block(name, size, block.data_offset);
+          } else {
+            s.storage.store->create_block(name, size);
+          }
         }
         handle = s.index.register_block(block);
       }
@@ -298,7 +420,7 @@ namespace pgaslite {
       s.barrier();
       s.index.release(handle);
       if (s.stores(block)) {
-        s.store.remove_block(block.name);
+        s.storage.store->remove_block(block.name);
       }
     });
   }
@@ -348,5 +470,14 @@ namespace pgaslite {
       }
       return s.replicator->compare_exchange(block, offset, expected, desired);
     });
+  }
+
+  // Test/helpers for Mode B RPC accounting (not in the public header).
+  std::uint64_t debug_data_rpc_count() {
+    return with_state([](State& s) { return s.client.data_rpc_count(); });
+  }
+
+  void debug_reset_data_rpc_count() {
+    with_state([](State& s) { s.client.reset_data_rpc_count(); });
   }
 }

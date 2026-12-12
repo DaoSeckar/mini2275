@@ -5,6 +5,7 @@
 
 #include <grpcpp/grpcpp.h>
 
+#include <atomic>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -58,6 +59,7 @@ namespace pgaslite {
     std::chrono::milliseconds timeout;
     std::mutex channels_mutex;
     std::unordered_map<std::string, std::shared_ptr<grpc::Channel>> channels;
+    std::atomic<std::uint64_t> data_rpc_count{0};
 
     explicit Impl(std::chrono::milliseconds timeout) : timeout(timeout) {}
 
@@ -89,9 +91,18 @@ namespace pgaslite {
 
   Client::~Client() = default;
 
+  std::uint64_t Client::data_rpc_count() const {
+    return impl_->data_rpc_count.load(std::memory_order_relaxed);
+  }
+
+  void Client::reset_data_rpc_count() {
+    impl_->data_rpc_count.store(0, std::memory_order_relaxed);
+  }
+
   void Client::put(const std::string& host, std::uint16_t port, const std::string& block,
                    std::uint64_t offset, const std::string& bytes) {
     validate_transfer(host, port, block, offset, bytes.size());
+    impl_->data_rpc_count.fetch_add(1, std::memory_order_relaxed);
     rpc::PutRequest request;
     request.set_region(block);
     request.set_offset(offset);
@@ -109,6 +120,7 @@ namespace pgaslite {
   std::string Client::get(const std::string& host, std::uint16_t port, const std::string& block,
                           std::uint64_t offset, std::uint64_t size) {
     validate_transfer(host, port, block, offset, size);
+    impl_->data_rpc_count.fetch_add(1, std::memory_order_relaxed);
     rpc::GetRequest request;
     request.set_region(block);
     request.set_offset(offset);
@@ -130,6 +142,7 @@ namespace pgaslite {
     if (offset % sizeof(std::uint64_t) != 0) {
       invalid("compare_exchange offset must be 8-byte aligned");
     }
+    impl_->data_rpc_count.fetch_add(1, std::memory_order_relaxed);
     rpc::CasRequest request;
     request.set_region(block);
     request.set_offset(offset);

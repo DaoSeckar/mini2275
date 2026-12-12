@@ -2,6 +2,8 @@
 #include "pgaslite/pgaslite.hpp"
 #include "test_support.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -319,11 +321,27 @@ const Case cases[] = {
     {"cas_errors", cas_errors},
 };
 
-void run_process(const StrategyUnderTest& tested, std::size_t self, std::size_t processes,
-                 std::uint16_t base_port) {
+struct ModeUnderTest {
+    pgaslite::AccessMode mode;
+    const char* name;
+};
+
+const ModeUnderTest modes[] = {
+    {pgaslite::AccessMode::grpc_only, "grpc_only"},
+    {pgaslite::AccessMode::shared_memory, "shared_memory"},
+};
+
+void run_process(const StrategyUnderTest& tested, const ModeUnderTest& mode, std::size_t self,
+                 std::size_t processes, std::uint16_t base_port, const std::string& job) {
     auto config = test_support::config_for(self, processes, base_port);
     config.strategy = tested.strategy;
     config.replicas = tested.replicas;
+    config.mode = mode.mode;
+    if (mode.mode == pgaslite::AccessMode::shared_memory) {
+        config.job = job;
+        // Room for the multi-chunk ~64 MiB block plus bump-allocated leftovers.
+        config.segment_size = 128u << 20;
+    }
     pgaslite::initialize(config);
     const Context ctx{self, processes, static_cast<std::size_t>(tested.replicas)};
     for (const auto& test : cases) {
@@ -342,18 +360,23 @@ int main() {
     // gRPC must not be initialized in this process before forking.
     auto port = test_support::base_port();
     bool ok = true;
-    for (const auto& tested : strategies) {
-        for (const std::size_t processes : {1, 3}) {
-            const auto label = std::string(tested.name) + " x" + std::to_string(processes);
-            const auto base = port;
-            port = static_cast<std::uint16_t>(port + 10);
-            if (!test_support::run_group(processes, label, [&](std::size_t self) {
-                    run_process(tested, self, processes, base);
-                })) {
-                std::cerr << label << " failed\n";
-                ok = false;
-            } else {
-                std::cout << label << " passed\n";
+    for (const auto& mode : modes) {
+        for (const auto& tested : strategies) {
+            for (const std::size_t processes : {1, 3}) {
+                const auto label = std::string(mode.name) + "/" + tested.name + " x"
+                                   + std::to_string(processes);
+                const auto base = port;
+                port = static_cast<std::uint16_t>(port + 10);
+                // Short unique job so Mode B segment names stay within 31 chars.
+                const auto job = "c" + std::to_string(getpid() % 10000) + std::to_string(base % 100);
+                if (!test_support::run_group(processes, label, [&](std::size_t self) {
+                        run_process(tested, mode, self, processes, base, job);
+                    })) {
+                    std::cerr << label << " failed\n";
+                    ok = false;
+                } else {
+                    std::cout << label << " passed\n";
+                }
             }
         }
     }
