@@ -81,9 +81,6 @@ namespace pgaslite {
     }
 
     void validate_mode_b(const Config& config, std::size_t process_count) {
-#ifdef _WIN32
-      fail(ErrorCode::unsupported, "AccessMode::shared_memory is not supported on Windows yet");
-#else
       if (config.job.empty() || config.job.find('/') != std::string::npos) {
         fail(ErrorCode::invalid, "Config::job must be non-empty and contain no '/'");
       }
@@ -94,7 +91,6 @@ namespace pgaslite {
       if (longest.size() > 31) {
         fail(ErrorCode::invalid, "Config::job is too long for shared segment names (macOS 31-char limit)");
       }
-#endif
     }
 
     std::vector<PeerAddress> validate(const Config& config) {

@@ -156,4 +156,38 @@ Latencies are microseconds; `ops` is the number of timed calls in that row.
 - `pgaslite_peer_demo`: the `PeerTransport` prototype; writes to and reads from
   two replicas manually. It does not demonstrate quorum guarantees.
 
+## Transport benchmark
+
+`pgaslite_transport_benchmark` measures the synchronous `HeapStore` and gRPC
+transport paths with payloads from 8 bytes through 1 MiB by default. It reports
+mean, p50, p95, and p99 operation latency plus operations/s and MiB/s as CSV.
+The `self` mode compares direct in-process store calls with gRPC over loopback;
+the `server` and `client` modes allow the same client-side measurements against
+a peer on another computer. Warmups happen before samples are collected, and
+read results are verified against the written payload. The direct-store mode
+groups operations into batches to get above clock resolution; its latency
+percentiles are per-batch averages, while each gRPC sample is one RPC.
+
+Build the target, then run a loopback comparison:
+
+```powershell
+cmake --build build --target pgaslite_transport_benchmark
+.\build\pgaslite_transport_benchmark.exe self 100 20 > .\build\transport-loopback.csv
+```
+
+For a two-host run, start `server 0.0.0.0 17600` on the server computer and run
+`client <server-LAN-IP> 17600 100 20` on the client. Allow the chosen TCP port
+through the trusted-network firewall. Both commands can set a maximum payload
+size in bytes; use `8388608` to include the 8 MiB case (the server's default
+block is large enough). Keep separate loopback and LAN results. These are
+single-threaded synchronous operations, not concurrent throughput or
+quorum/replication benchmarks. A call's latency includes client-side gRPC
+serialization, network/loopback transport, server dispatch and store access,
+and response processing; it does not isolate those components.
+
+Mode B shared memory is supported on POSIX and Windows. Windows mappings use
+named objects scoped to the current Windows session and are released when the
+last process closes its handle; unlike POSIX shared memory, an active mapping
+cannot be unlinked by name while other processes still hold it.
+
 The gRPC channel has no TLS or authentication. Do not expose it to an untrusted network. See the project source and CMake targets for implementation details.

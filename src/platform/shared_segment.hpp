@@ -29,10 +29,11 @@ namespace pgaslite::platform {
   class SharedSegment {
     public:
       // Exclusive: fails with already_exists if the name is taken. The size is rounded
-      // up to the page size, because macOS reports the rounded size to openers.
+      // up to the system page size so openers report the same mapping size.
       static std::unique_ptr<SharedSegment> create(const std::string& name, std::size_t size);
       static std::unique_ptr<SharedSegment> open(const std::string& name);
       // Existing mappings stay valid. Removing a missing name is not an error.
+      // Windows releases a name only after every process closes its mapping.
       static void remove(const std::string& name);
       ~SharedSegment();
 

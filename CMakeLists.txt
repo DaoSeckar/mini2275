@@ -71,6 +71,10 @@ target_link_libraries(pgaslite
 )
 
 if(WIN32)
+    target_sources(pgaslite PRIVATE
+        src/platform/shared_segment_win32.cpp
+        src/shm/local_peers.cpp
+    )
     set_target_properties(pgaslite PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 else()
     target_sources(pgaslite PRIVATE
@@ -154,6 +158,11 @@ if(PGASLITE_BUILD_TESTS)
         add_executable(pgaslite_mode_b_failure_tests tests/mode_b_failure_tests.cpp)
         pgaslite_use_internals(pgaslite_mode_b_failure_tests)
         add_test(NAME pgaslite_mode_b_failure_tests COMMAND pgaslite_mode_b_failure_tests)
+    else()
+        add_executable(pgaslite_shared_segment_windows_tests tests/shared_segment_windows_tests.cpp)
+        pgaslite_use_internals(pgaslite_shared_segment_windows_tests)
+        add_test(NAME pgaslite_shared_segment_windows_tests
+            COMMAND pgaslite_shared_segment_windows_tests)
     endif()
 endif()
 
@@ -180,6 +189,9 @@ if(PGASLITE_BUILD_EXAMPLES)
 
     add_executable(pgaslite_net_client examples/net_client.cpp)
     pgaslite_use_internals(pgaslite_net_client)
+
+    add_executable(pgaslite_transport_benchmark examples/transport_benchmark.cpp)
+    pgaslite_use_internals(pgaslite_transport_benchmark)
 endif()
 
 if(PGASLITE_BUILD_BENCH)
