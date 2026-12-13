@@ -3,9 +3,6 @@
 #include "common/barrier.hpp"
 #include "common/limits.hpp"
 #include "index/block_index.hpp"
-#include "platform/shared_segment.hpp"
-#include "shm/layout.hpp"
-#include "shm/local_peers.hpp"
 #include "store/heap_store.hpp"
 #include "store/segment_store.hpp"
 #include "strategies/placement.hpp"
@@ -19,6 +16,7 @@
 #include <memory>
 #include <shared_mutex>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -131,6 +129,53 @@ namespace pgaslite {
       }
       fail(ErrorCode::unsupported, "only Strategy::baseline is implemented");
     }
+
+    struct State {
+      Config config;
+      std::vector<PeerAddress> peers;
+      HeapStore store;
+      // Process 0 coordinates barriers; declared before the server that uses it.
+      std::unique_ptr<BarrierCoordinator> coordinator;
+      Server server;
+      Client client;
+      std::unique_ptr<Replicator> replicator;
+      std::atomic<std::uint64_t> barrier_epoch{0};
+
+      BlockIndex index;
+
+      State(Config cfg, std::vector<PeerAddress> addresses)
+        : config(std::move(cfg)),
+          peers(std::move(addresses)),
+          coordinator(config.self == 0
+                        ? std::make_unique<BarrierCoordinator>(peers.size(), config.barrier_timeout)
+                        : nullptr),
+          server(store, config.bind_address, peers[config.self].port, coordinator.get()),
+          client(config.rpc_timeout),
+          replicator(make_replicator(config, store, client, peers)) {}
+
+      bool stores(const Block& block) const {
+        const auto set = replicator->replicas(block.home);
+        return std::find(set.begin(), set.end(), config.self) != set.end();
+      }
+
+      Block lookup(BlockHandle handle) {
+        return index.lookup(handle);
+      }
+
+      void barrier() {
+        const auto epoch = ++barrier_epoch;
+        if (coordinator) {
+          if (!coordinator->arrive(epoch)) {
+            fail(ErrorCode::timeout, "barrier timed out waiting for other processes");
+          }
+          return;
+        }
+        client.barrier(peers[0].host, peers[0].port, epoch, config.barrier_timeout + config.rpc_timeout);
+      }
+    };
+
+    std::shared_mutex state_mutex;
+    std::unique_ptr<State> state;
 
     ErrorCode code_for(StoreErrc code) {
       switch (code) {
@@ -317,7 +362,7 @@ namespace pgaslite {
       fail(ErrorCode::invalid, "pgaslite is already initialized");
     }
     try {
-      auto created = std::make_unique<State>(config, std::move(peers), std::move(nodes));
+      auto created = std::make_unique<State>(config, std::move(peers));
       created->server.start();
       created->barrier();
       created->map_local_peers();
@@ -352,6 +397,17 @@ namespace pgaslite {
 
   std::size_t process_id() {
     return with_state([](State& s) { return s.config.self; });
+  }
+
+  StateVector state_vector() {
+    std::shared_lock<std::shared_mutex> lock(state_mutex);
+    return last_observations ? last_observations->snapshot() : StateVector{};
+  }
+
+  // Bootstrap's explicit data Ping is also an operation against a known rank.
+  void observe_bootstrap_peer(std::size_t rank, ProcessFailure failure) {
+    std::shared_lock<std::shared_mutex> lock(state_mutex);
+    if (state) state->observations->observe(rank, failure);
   }
 
   std::size_t num_processes() {
@@ -442,7 +498,7 @@ namespace pgaslite {
       if (!dst) {
         fail(ErrorCode::invalid, "read destination is null");
       }
-      s.replicator->read(block, offset, dst, n);
+      s.observe_data(block.home, [&] { s.replicator->read(block, offset, dst, n); });
     });
   }
 
@@ -456,7 +512,7 @@ namespace pgaslite {
       if (!src) {
         fail(ErrorCode::invalid, "write source is null");
       }
-      s.replicator->write(block, offset, src, n);
+      s.observe_data(block.home, [&] { s.replicator->write(block, offset, src, n); });
     });
   }
 
@@ -468,7 +524,9 @@ namespace pgaslite {
       if (offset % sizeof(std::uint64_t) != 0) {
         fail(ErrorCode::invalid, "compare_exchange offset must be 8-byte aligned");
       }
-      return s.replicator->compare_exchange(block, offset, expected, desired);
+      return s.observe_data(block.home, [&] {
+        return s.replicator->compare_exchange(block, offset, expected, desired);
+      });
     });
   }
 

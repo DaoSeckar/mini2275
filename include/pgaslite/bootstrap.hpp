@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pgaslite/pgaslite.hpp"
+#include <functional>
 #include <memory>
 
 namespace pgaslite {
@@ -17,6 +18,10 @@ struct BootstrapConfig {
     std::chrono::milliseconds startup_timeout{120000};
     std::chrono::milliseconds rpc_timeout{5000};
     bool allow_loopback = false;       // Explicit local-test opt-in.
+    // Optional progress notification, once after admission, before roster freeze.
+    // Runs on the start() caller; keep it short. Throwing aborts this startup.
+    // PGAS is not initialized yet, so the callback must not call runtime APIs.
+    std::function<void(std::size_t)> on_registered;
 };
 
 struct BootstrapResult {

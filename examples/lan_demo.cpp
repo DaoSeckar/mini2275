@@ -40,6 +40,15 @@ int main(int argc, char** argv) {
         pgaslite::LanBootstrap session(config);
         const auto result = session.start();
         const auto self = pgaslite::process_id();
+        const auto initial_states = pgaslite::state_vector();
+        if (initial_states.size() != result.runtime.peers.size())
+            throw std::runtime_error("state vector size mismatch");
+        for (std::size_t rank = 0; rank < initial_states.size(); ++rank) {
+            const auto& entry = initial_states[rank];
+            if (entry.rank != rank || entry.endpoint != result.runtime.peers[rank] ||
+                entry.status != pgaslite::ProcessStatus::healthy || entry.failed_operations != 0)
+                throw std::runtime_error("bootstrap peer observation mismatch");
+        }
         std::cout << "RUNNING rank=" << self << " run=" << result.run_id
                   << " digest=" << result.roster_digest << std::endl;
         // Each owner initializes its own block; every process verifies all owners.
@@ -74,6 +83,10 @@ int main(int argc, char** argv) {
             catch (const pgaslite::Error& e) { if (e.code() != pgaslite::ErrorCode::not_found) throw; }
         }
         pgaslite::finalize();
+        for (const auto& entry : pgaslite::state_vector()) {
+            if (entry.status != pgaslite::ProcessStatus::healthy || entry.failed_operations != 0)
+                throw std::runtime_error("unexpected failed peer operation");
+        }
         std::cout << "PASS rank=" << self << " owners=" << result.blocks.size() << std::endl;
         return 0;
     } catch (const std::exception& error) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pgaslite/process_state.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
