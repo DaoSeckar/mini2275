@@ -3,6 +3,7 @@
 #include "common/barrier.hpp"
 #include "common/limits.hpp"
 #include "index/block_index.hpp"
+#include "state/process_states.hpp"
 #include "store/heap_store.hpp"
 #include "strategies/placement.hpp"
 #include "strategies/replicator.hpp"
@@ -15,6 +16,7 @@
 #include <memory>
 #include <shared_mutex>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
@@ -101,6 +103,7 @@ namespace pgaslite {
       std::atomic<std::uint64_t> barrier_epoch{0};
 
       BlockIndex index;
+      std::shared_ptr<ProcessStates> observations;
 
       State(Config cfg, std::vector<PeerAddress> addresses)
         : config(std::move(cfg)),
@@ -110,7 +113,38 @@ namespace pgaslite {
                         : nullptr),
           server(store, config.bind_address, peers[config.self].port, coordinator.get()),
           client(config.rpc_timeout),
-          replicator(make_replicator(config, store, client, peers)) {}
+          replicator(make_replicator(config, store, client, peers)),
+          observations(std::make_shared<ProcessStates>(config.peers, config.self)) {}
+
+      template<class Function>
+      auto observe_data(std::size_t owner, Function operation) -> decltype(operation()) {
+        try {
+          if constexpr (std::is_void_v<decltype(operation())>) {
+            operation();
+            observations->observe(owner);
+          } else {
+            auto result = operation();
+            observations->observe(owner);
+            return result;
+          }
+        } catch (const TransportError& error) {
+          switch (error.code()) {
+            case TransportErrc::timeout:
+              observations->observe(owner, ProcessFailure::timeout); break;
+            case TransportErrc::unavailable:
+              observations->observe(owner, ProcessFailure::unavailable); break;
+            case TransportErrc::other:
+              observations->observe(owner, ProcessFailure::remote_error); break;
+            default: break; // Valid application error responses are not corruption.
+          }
+          throw;
+        } catch (const Error& error) {
+          // The baseline checks reply length before copying any returned bytes.
+          if (owner != config.self && error.code() == ErrorCode::internal)
+            observations->observe(owner, ProcessFailure::invalid_response);
+          throw;
+        }
+      }
 
       bool stores(const Block& block) const {
         const auto set = replicator->replicas(block.home);
@@ -129,12 +163,23 @@ namespace pgaslite {
           }
           return;
         }
-        client.barrier(peers[0].host, peers[0].port, epoch, config.barrier_timeout + config.rpc_timeout);
+        try {
+          client.barrier(peers[0].host, peers[0].port, epoch, config.barrier_timeout + config.rpc_timeout);
+          observations->observe(0);
+        } catch (const TransportError& error) {
+          // A collective timeout cannot identify which participant is missing.
+          if (error.code() == TransportErrc::unavailable)
+            observations->observe(0, ProcessFailure::unavailable);
+          else if (error.code() == TransportErrc::other)
+            observations->observe(0, ProcessFailure::remote_error);
+          throw;
+        }
       }
     };
 
     std::shared_mutex state_mutex;
     std::unique_ptr<State> state;
+    std::shared_ptr<ProcessStates> last_observations;
 
     ErrorCode code_for(StoreErrc code) {
       switch (code) {
@@ -201,6 +246,7 @@ namespace pgaslite {
     }
     try {
       auto created = std::make_unique<State>(config, std::move(peers));
+      last_observations = created->observations;
       created->server.start();
       created->barrier();
       state = std::move(created);
@@ -234,6 +280,17 @@ namespace pgaslite {
 
   std::size_t process_id() {
     return with_state([](State& s) { return s.config.self; });
+  }
+
+  StateVector state_vector() {
+    std::shared_lock<std::shared_mutex> lock(state_mutex);
+    return last_observations ? last_observations->snapshot() : StateVector{};
+  }
+
+  // Bootstrap's explicit data Ping is also an operation against a known rank.
+  void observe_bootstrap_peer(std::size_t rank, ProcessFailure failure) {
+    std::shared_lock<std::shared_mutex> lock(state_mutex);
+    if (state) state->observations->observe(rank, failure);
   }
 
   std::size_t num_processes() {
@@ -313,7 +370,7 @@ namespace pgaslite {
       if (!dst) {
         fail(ErrorCode::invalid, "read destination is null");
       }
-      s.replicator->read(block, offset, dst, n);
+      s.observe_data(block.home, [&] { s.replicator->read(block, offset, dst, n); });
     });
   }
 
@@ -327,7 +384,7 @@ namespace pgaslite {
       if (!src) {
         fail(ErrorCode::invalid, "write source is null");
       }
-      s.replicator->write(block, offset, src, n);
+      s.observe_data(block.home, [&] { s.replicator->write(block, offset, src, n); });
     });
   }
 
@@ -339,7 +396,9 @@ namespace pgaslite {
       if (offset % sizeof(std::uint64_t) != 0) {
         fail(ErrorCode::invalid, "compare_exchange offset must be 8-byte aligned");
       }
-      return s.replicator->compare_exchange(block, offset, expected, desired);
+      return s.observe_data(block.home, [&] {
+        return s.replicator->compare_exchange(block, offset, expected, desired);
+      });
     });
   }
 }

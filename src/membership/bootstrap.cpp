@@ -12,6 +12,7 @@
 namespace pgaslite {
 // Failure cleanup is local, unlike collective finalize().
 void discard_runtime_after_startup_failure();
+void observe_bootstrap_peer(std::size_t rank, ProcessFailure failure);
 namespace {
 using Clock = std::chrono::steady_clock;
 using Snapshot = rpc::MembershipSnapshot;
@@ -148,6 +149,13 @@ public:
                     return stub->RegisterProcess(&ctx, registration, &out);
                 });
             }
+            if (config.on_registered) {
+                const auto member = std::find_if(snapshot.members().begin(), snapshot.members().end(),
+                    [&](const rpc::Member& m) { return m.instance_id() == service.instance; });
+                if (member == snapshot.members().end())
+                    throw Error(ErrorCode::invalid, "registered process missing from roster");
+                config.on_registered(member->rank());
+            }
             snapshot = wait_phase(request, Snapshot::FROZEN);
             if (snapshot.members_size() != static_cast<int>(snapshot.expected_processes()) ||
                 snapshot.roster_digest() != roster_digest(snapshot))
@@ -170,11 +178,17 @@ public:
             // Bound collective initialization by the remaining startup budget.
             result.runtime.barrier_timeout = remaining();
             initialize(result.runtime); runtime_started = true;
-            for (const auto& address : result.runtime.peers) {
-                auto data = rpc::RegionService::NewStub(channel(address));
+            for (std::size_t rank = 0; rank < result.runtime.peers.size(); ++rank) {
+                auto data = rpc::RegionService::NewStub(channel(result.runtime.peers[rank]));
                 grpc::ClientContext context; set_deadline(context);
                 rpc::PingRequest ping; rpc::PingReply pong;
-                require_status(data->Ping(&context, ping, &pong));
+                const auto status = data->Ping(&context, ping, &pong);
+                const auto failure = status.ok() ? ProcessFailure::none :
+                    status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED ? ProcessFailure::timeout :
+                    status.error_code() == grpc::StatusCode::UNAVAILABLE ? ProcessFailure::unavailable :
+                    ProcessFailure::remote_error;
+                observe_bootstrap_peer(rank, failure);
+                require_status(status);
             }
             call([&](grpc::ClientContext& ctx, Snapshot& out) { return stub->Ready(&ctx, request, &out); });
             wait_phase(request, Snapshot::RUNNING);

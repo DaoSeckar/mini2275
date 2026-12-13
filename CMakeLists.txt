@@ -108,6 +108,11 @@ if(PGASLITE_BUILD_TESTS)
     pgaslite_use_internals(pgaslite_membership_tests)
     add_test(NAME pgaslite_membership_tests COMMAND pgaslite_membership_tests)
 
+    add_executable(pgaslite_process_state_tests tests/process_state_tests.cpp)
+    pgaslite_use_internals(pgaslite_process_state_tests)
+    add_test(NAME pgaslite_process_state_tests COMMAND pgaslite_process_state_tests)
+    set_tests_properties(pgaslite_process_state_tests PROPERTIES TIMEOUT 30)
+
     if(NOT WIN32)
         add_executable(pgaslite_api_tests tests/api_tests.cpp)
         target_link_libraries(pgaslite_api_tests PRIVATE pgaslite::pgaslite)
@@ -120,6 +125,8 @@ if(PGASLITE_BUILD_TESTS)
 endif()
 
 if(PGASLITE_BUILD_EXAMPLES)
+    add_executable(pgaslite_lan_chain examples/lan_chain.cpp)
+    target_link_libraries(pgaslite_lan_chain PRIVATE pgaslite::pgaslite)
     add_executable(pgaslite_lan_demo examples/lan_demo.cpp)
     target_link_libraries(pgaslite_lan_demo PRIVATE pgaslite::pgaslite)
     add_executable(pgaslite_example examples/basic.cpp)
@@ -152,6 +159,10 @@ if(PGASLITE_BUILD_TESTS AND PGASLITE_BUILD_EXAMPLES)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/lan_startup_tests.py"
                     $<TARGET_FILE:pgaslite_lan_demo>)
         set_tests_properties(pgaslite_lan_startup_tests PROPERTIES TIMEOUT 120)
+        add_test(NAME pgaslite_lan_chain_tests
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/lan_chain_tests.py"
+                    $<TARGET_FILE:pgaslite_lan_chain>)
+        set_tests_properties(pgaslite_lan_chain_tests PROPERTIES TIMEOUT 90)
     else()
         message(STATUS "Python3 not found: LAN subprocess tests are not registered")
     endif()
