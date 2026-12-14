@@ -11,9 +11,16 @@
 #include "transport/server.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
+#include <condition_variable>
 #include <exception>
+#include <limits>
 #include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
 #include <shared_mutex>
 #include <string>
 #include <type_traits>
@@ -22,6 +29,246 @@
 
 namespace pgaslite {
   namespace {
+    using SteadyClock = std::chrono::steady_clock;
+    [[noreturn]] void fail(ErrorCode code, const std::string& message);
+
+    class OperationMetricsStore {
+    public:
+      void record_read(bool write, bool success, std::size_t bytes, double latency_us) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& latency = write ? write_latencies_ : read_latencies_;
+        if (!success) {
+          if (write) ++snapshot_.write_errors; else ++snapshot_.read_errors;
+          ++snapshot_.errors; ++snapshot_.error_count;
+          return;
+        }
+        if (write) {
+          ++snapshot_.writes; snapshot_.write_bytes += bytes;
+          snapshot_.total_write_latency_us += latency_us;
+        } else {
+          ++snapshot_.reads; snapshot_.read_bytes += bytes;
+          snapshot_.total_read_latency_us += latency_us;
+        }
+        // Fixed-memory histogram: 1% logarithmic bins in microseconds.
+        const auto bin = std::min<std::size_t>(2047,
+            static_cast<std::size_t>(std::ceil(std::log1p(std::max(0.0, latency_us)) / std::log(1.01))));
+        ++latency[bin];
+      }
+
+      OperationMetrics snapshot() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto result = snapshot_;
+        result.read_p95_us = percentile(read_latencies_, 0.95);
+        result.read_p99_us = percentile(read_latencies_, 0.99);
+        result.write_p95_us = percentile(write_latencies_, 0.95);
+        result.write_p99_us = percentile(write_latencies_, 0.99);
+        return result;
+      }
+
+      void reset() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        snapshot_ = {};
+        read_latencies_.fill(0);
+        write_latencies_.fill(0);
+      }
+
+    private:
+      static double percentile(const std::array<std::uint64_t, 2048>& values, double fraction) {
+        std::uint64_t total = 0, seen = 0;
+        for (auto n : values) total += n;
+        if (!total) return 0;
+        const auto target = static_cast<std::uint64_t>(std::ceil(total * fraction));
+        for (std::size_t i = 0; i < values.size(); ++i) {
+          seen += values[i];
+          if (seen >= target) return std::expm1(i * std::log(1.01));
+        }
+        return 0;
+      }
+
+      mutable std::mutex mutex_;
+      OperationMetrics snapshot_;
+      std::array<std::uint64_t, 2048> read_latencies_{};
+      std::array<std::uint64_t, 2048> write_latencies_{};
+    };
+
+    class QueueTracker {
+    public:
+      QueueHandle register_queue(const std::string& name, std::size_t capacity) {
+        if (name.empty() || name.size() > max_block_name || capacity == 0)
+          fail(ErrorCode::invalid, "queue name must be non-empty and capacity must be positive");
+        std::lock_guard<std::mutex> lock(mutex_);
+        QueueHandle handle{next_id_++};
+        Entry entry;
+        entry.metrics.handle = handle;
+        entry.metrics.name = name;
+        entry.metrics.capacity_bytes = capacity;
+        queues_.emplace(handle.id, std::move(entry));
+        return handle;
+      }
+
+      void update(QueueHandle handle, std::size_t depth, std::size_t item_count) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = queues_.find(handle.id);
+        if (handle.id == 0 || it == queues_.end())
+          fail(ErrorCode::not_found, "unknown queue handle");
+        auto& entry = it->second;
+        if (depth > entry.metrics.capacity_bytes)
+          fail(ErrorCode::out_of_range, "queue depth exceeds configured capacity");
+        const bool threshold = static_cast<long double>(depth) * 100.0L >=
+                               static_cast<long double>(entry.metrics.capacity_bytes) * 20.0L;
+        const bool full = depth == entry.metrics.capacity_bytes;
+        if (threshold && !entry.threshold) ++entry.metrics.threshold_crossings;
+        if (full && !entry.full) ++entry.metrics.full_queue_events;
+        entry.threshold = threshold;
+        entry.full = full;
+        entry.metrics.depth_bytes = depth;
+        entry.metrics.item_count = item_count;
+        entry.metrics.occupancy_percent =
+            100.0 * static_cast<double>(depth) / static_cast<double>(entry.metrics.capacity_bytes);
+        entry.metrics.high_water_mark_bytes =
+            std::max(entry.metrics.high_water_mark_bytes, depth);
+        prioritize_ = prioritize_locked();
+      }
+
+      std::vector<QueueMetrics> snapshot() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<QueueMetrics> result;
+        result.reserve(queues_.size());
+        for (const auto& item : queues_) result.push_back(item.second.metrics);
+        return result;
+      }
+
+      bool prioritize() const noexcept { return prioritize_.load(std::memory_order_acquire); }
+
+      void reset() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& item : queues_) {
+          item.second.metrics.threshold_crossings = 0;
+          item.second.metrics.full_queue_events = 0;
+        }
+      }
+
+    private:
+      struct Entry { QueueMetrics metrics; bool threshold = false; bool full = false; };
+      bool prioritize_locked() const {
+        return std::any_of(queues_.begin(), queues_.end(),
+                           [](const auto& item) { return item.second.threshold; });
+      }
+
+      mutable std::mutex mutex_;
+      std::unordered_map<std::uint64_t, Entry> queues_;
+      std::uint64_t next_id_ = 1;
+      std::atomic<bool> prioritize_{false};
+    };
+
+    class ApplicationMetricsStore {
+    public:
+      void set(const ApplicationMetrics& value) {
+        std::lock_guard<std::mutex> lock(mutex_); value_ = value;
+      }
+      ApplicationMetrics snapshot() const {
+        std::lock_guard<std::mutex> lock(mutex_); return value_;
+      }
+      void reset() { std::lock_guard<std::mutex> lock(mutex_); value_ = {}; }
+    private:
+      mutable std::mutex mutex_;
+      ApplicationMetrics value_;
+    };
+
+    class MetricsCollector {
+    public:
+      explicit MetricsCollector(const Config& config)
+          : rank_(config.self), device_(config.device_identifier),
+            interval_(config.metrics_interval), sink_(config.metrics_sink) {}
+      ~MetricsCollector() { stop(); }
+
+      void start() {
+        std::lock_guard<std::mutex> lock(thread_mutex_);
+        if (running_) return;
+        running_ = true;
+        thread_ = std::thread([this] { run(); });
+      }
+
+      void stop() {
+        {
+          std::lock_guard<std::mutex> lock(thread_mutex_);
+          if (!running_) return;
+          running_ = false;
+        }
+        condition_.notify_all();
+        if (thread_.joinable()) thread_.join();
+        emit();
+      }
+
+      void reset() { operations_[0].reset(); operations_[1].reset(); queues_.reset(); application_.reset(); }
+      MetricsSnapshot snapshot() const { return {operations_[0].snapshot(), operations_[1].snapshot()}; }
+      QueueHandle register_queue(const std::string& name, std::size_t capacity) {
+        return queues_.register_queue(name, capacity);
+      }
+      void update_queue(QueueHandle queue, std::size_t depth, std::size_t count) {
+        queues_.update(queue, depth, count);
+      }
+      std::vector<QueueMetrics> queue_snapshot() const { return queues_.snapshot(); }
+      bool prioritize() const noexcept { return queues_.prioritize(); }
+      void set_application(const ApplicationMetrics& value) { application_.set(value); }
+      std::vector<MetricsRecord> records() const {
+        std::lock_guard<std::mutex> lock(records_mutex_); return records_;
+      }
+      void clear_records() {
+        std::lock_guard<std::mutex> lock(records_mutex_); records_.clear();
+      }
+      void record_operation(bool remote, bool write, bool success, std::size_t bytes,
+                            double latency_us) {
+        operations_[remote ? 1 : 0].record_read(write, success, bytes, latency_us);
+      }
+
+    private:
+      void run() {
+        std::unique_lock<std::mutex> lock(thread_mutex_);
+        while (running_) {
+          if (condition_.wait_for(lock, interval_, [this] { return !running_; })) break;
+          lock.unlock(); emit(); lock.lock();
+        }
+      }
+
+      void emit() {
+        MetricsRecord record;
+        record.timestamp_unix_us = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+        record.process_rank = rank_;
+        record.device_identifier = device_;
+        record.queues = queues_.snapshot();
+        const auto operations = snapshot();
+        record.local = operations.local;
+        record.remote = operations.remote;
+        record.application = application_.snapshot();
+        record.prioritize_incoming = queues_.prioritize();
+        {
+          std::lock_guard<std::mutex> lock(records_mutex_);
+          if (records_.size() >= 3600) records_.erase(records_.begin());
+          records_.push_back(record);
+        }
+        if (sink_) {
+          try { sink_(record); } catch (...) { /* telemetry must not stop the application */ }
+        }
+      }
+
+      OperationMetricsStore operations_[2];
+      QueueTracker queues_;
+      ApplicationMetricsStore application_;
+      std::size_t rank_;
+      std::string device_;
+      std::chrono::milliseconds interval_;
+      std::function<void(const MetricsRecord&)> sink_;
+      mutable std::mutex records_mutex_;
+      std::vector<MetricsRecord> records_;
+      std::mutex thread_mutex_;
+      std::condition_variable condition_;
+      bool running_ = false;
+      std::thread thread_;
+    };
+
     [[noreturn]] void fail(ErrorCode code, const std::string& message) {
       throw Error(code, message);
     }
@@ -67,8 +314,9 @@ namespace pgaslite {
       if (config.self >= config.peers.size()) {
         fail(ErrorCode::invalid, "Config::self must index Config::peers");
       }
-      if (config.rpc_timeout.count() <= 0 || config.barrier_timeout.count() <= 0) {
-        fail(ErrorCode::invalid, "timeouts must be positive");
+      if (config.rpc_timeout.count() <= 0 || config.barrier_timeout.count() <= 0 ||
+          config.metrics_interval.count() <= 0) {
+        fail(ErrorCode::invalid, "timeouts and metrics interval must be positive");
       }
       std::vector<PeerAddress> peers;
       peers.reserve(config.peers.size());
@@ -101,6 +349,8 @@ namespace pgaslite {
       Client client;
       std::unique_ptr<Replicator> replicator;
       std::atomic<std::uint64_t> barrier_epoch{0};
+      MetricsCollector metrics;
+      std::size_t total_block_bytes = 0;
 
       BlockIndex index;
       std::shared_ptr<ProcessStates> observations;
@@ -114,6 +364,7 @@ namespace pgaslite {
           server(store, config.bind_address, peers[config.self].port, coordinator.get()),
           client(config.rpc_timeout),
           replicator(make_replicator(config, store, client, peers)),
+          metrics(config),
           observations(std::make_shared<ProcessStates>(config.peers, config.self)) {}
 
       template<class Function>
@@ -250,6 +501,7 @@ namespace pgaslite {
       created->server.start();
       created->barrier();
       state = std::move(created);
+      state->metrics.start();
     } catch (...) {
       rethrow_public(std::current_exception());
     }
@@ -263,8 +515,10 @@ namespace pgaslite {
     std::exception_ptr error;
     try {
       state->barrier();
+      state->metrics.stop();
     } catch (...) {
       error = std::current_exception();
+      state->metrics.stop();
     }
     state.reset();
     if (error) {
@@ -307,37 +561,58 @@ namespace pgaslite {
 
   BlockHandle register_block(const std::string& name, std::size_t size,
                              std::optional<std::size_t> home) {
-    return with_state([&](State& s) {
-      if (name.empty() || name.size() > max_block_name) {
-        fail(ErrorCode::invalid, "block name must be 1..1024 bytes");
-      }
-      if (size == 0) {
-        fail(ErrorCode::invalid, "block size must be greater than 0");
-      }
-      const auto n = s.peers.size();
-      const auto owner = home ? *home : default_home(name, n);
-      if (owner >= n) {
-        fail(ErrorCode::invalid, "block home must be less than num_processes()");
-      }
+    const auto handles = register_blocks({BlockSpec{name, size, home}});
+    return handles.front();
+  }
 
-      const Block block{name, size, owner};
-      const auto existing = s.index.find(name);
-      BlockHandle handle{};
-      if (existing) {
-        handle = *existing;
-        const auto current = s.index.lookup(handle);
-        if (current.size != size || current.home != owner) {
-          fail(ErrorCode::invalid, "block '" + name + "' is already registered with a different size or home");
+  std::vector<BlockHandle> register_blocks(const std::vector<BlockSpec>& specs) {
+    return with_state([&](State& s) {
+      if (specs.empty()) fail(ErrorCode::invalid, "at least one block is required");
+      const auto n = s.peers.size();
+      std::vector<Block> blocks;
+      blocks.reserve(specs.size());
+      std::unordered_map<std::string, bool> names;
+      std::size_t additional = 0;
+      for (const auto& spec : specs) {
+        if (spec.name.empty() || spec.name.size() > max_block_name)
+          fail(ErrorCode::invalid, "block name must be 1..1024 bytes");
+        if (spec.size == 0 || spec.size > max_transfer_size)
+          fail(ErrorCode::invalid, "block size must be greater than 0 and no larger than 64 MiB");
+        if (!names.emplace(spec.name, true).second)
+          fail(ErrorCode::invalid, "duplicate block name in batch: " + spec.name);
+        const auto owner = spec.home ? *spec.home : default_home(spec.name, n);
+        if (owner >= n) fail(ErrorCode::invalid, "block home must be less than num_processes()");
+        const Block block{spec.name, spec.size, owner};
+        const auto existing = s.index.find(spec.name);
+        if (existing) {
+          const auto current = s.index.lookup(*existing);
+          if (current.size != block.size || current.home != block.home)
+            fail(ErrorCode::invalid, "block '" + spec.name + "' is already registered with different metadata");
+        } else {
+          if (additional > std::numeric_limits<std::size_t>::max() - block.size)
+            fail(ErrorCode::invalid, "block allocation size overflows");
+          additional += block.size;
         }
-      } else {
-        if (s.stores(block)) {
-          s.store.create_block(name, size);
-        }
-        handle = s.index.register_block(block);
+        blocks.push_back(block);
       }
-      // Every replica must have created the block before anyone accesses it.
+      if (s.total_block_bytes > s.config.max_total_block_bytes ||
+          additional > s.config.max_total_block_bytes - s.total_block_bytes)
+        fail(ErrorCode::invalid, "configured total block allocation budget exceeded");
+
+      std::vector<BlockHandle> handles;
+      handles.reserve(blocks.size());
+      for (const auto& block : blocks) {
+        if (s.index.find(block.name)) {
+          handles.push_back(*s.index.find(block.name));
+          continue;
+        }
+        if (s.stores(block)) s.store.create_block(block.name, block.size);
+        handles.push_back(s.index.register_block(block));
+      }
+      s.total_block_bytes += additional;
+      // Every replica must have created the blocks before anyone accesses them.
       s.barrier();
-      return handle;
+      return handles;
     });
   }
 
@@ -350,6 +625,7 @@ namespace pgaslite {
       if (s.stores(block)) {
         s.store.remove_block(block.name);
       }
+      s.total_block_bytes -= block.size;
     });
   }
 
@@ -365,12 +641,23 @@ namespace pgaslite {
       const auto block = s.lookup(handle);
       check_range(block, offset, n);
       if (n == 0) {
+        s.metrics.record_operation(block.home != s.config.self, false, true, 0, 0);
         return;
       }
       if (!dst) {
         fail(ErrorCode::invalid, "read destination is null");
       }
-      s.observe_data(block.home, [&] { s.replicator->read(block, offset, dst, n); });
+      const bool remote = block.home != s.config.self;
+      const auto started = SteadyClock::now();
+      try {
+        s.observe_data(block.home, [&] { s.replicator->read(block, offset, dst, n); });
+        const auto elapsed = std::chrono::duration<double, std::micro>(SteadyClock::now() - started).count();
+        s.metrics.record_operation(remote, false, true, n, elapsed);
+      } catch (...) {
+        const auto elapsed = std::chrono::duration<double, std::micro>(SteadyClock::now() - started).count();
+        s.metrics.record_operation(remote, false, false, 0, elapsed);
+        throw;
+      }
     });
   }
 
@@ -379,13 +666,60 @@ namespace pgaslite {
       const auto block = s.lookup(handle);
       check_range(block, offset, n);
       if (n == 0) {
+        s.metrics.record_operation(block.home != s.config.self, true, true, 0, 0);
         return;
       }
       if (!src) {
         fail(ErrorCode::invalid, "write source is null");
       }
-      s.observe_data(block.home, [&] { s.replicator->write(block, offset, src, n); });
+      const bool remote = block.home != s.config.self;
+      const auto started = SteadyClock::now();
+      try {
+        s.observe_data(block.home, [&] { s.replicator->write(block, offset, src, n); });
+        const auto elapsed = std::chrono::duration<double, std::micro>(SteadyClock::now() - started).count();
+        s.metrics.record_operation(remote, true, true, n, elapsed);
+      } catch (...) {
+        const auto elapsed = std::chrono::duration<double, std::micro>(SteadyClock::now() - started).count();
+        s.metrics.record_operation(remote, true, false, 0, elapsed);
+        throw;
+      }
     });
+  }
+
+  MetricsSnapshot metrics_snapshot() {
+    return with_state([](State& s) { return s.metrics.snapshot(); });
+  }
+
+  void reset_metrics() {
+    with_state([](State& s) { s.metrics.reset(); });
+  }
+
+  QueueHandle register_queue(const std::string& name, std::size_t capacity_bytes) {
+    return with_state([&](State& s) { return s.metrics.register_queue(name, capacity_bytes); });
+  }
+
+  void update_queue_depth(QueueHandle queue, std::size_t depth_bytes, std::size_t item_count) {
+    with_state([&](State& s) { s.metrics.update_queue(queue, depth_bytes, item_count); });
+  }
+
+  std::vector<QueueMetrics> queue_metrics_snapshot() {
+    return with_state([](State& s) { return s.metrics.queue_snapshot(); });
+  }
+
+  bool prioritize_incoming() {
+    return with_state([](State& s) { return s.metrics.prioritize(); });
+  }
+
+  void set_application_metrics(const ApplicationMetrics& metrics) {
+    with_state([&](State& s) { s.metrics.set_application(metrics); });
+  }
+
+  std::vector<MetricsRecord> metrics_records_snapshot() {
+    return with_state([](State& s) { return s.metrics.records(); });
+  }
+
+  void clear_metrics_records() {
+    with_state([](State& s) { s.metrics.clear_records(); });
   }
 
   std::uint64_t compare_exchange(BlockHandle handle, std::uint64_t offset,

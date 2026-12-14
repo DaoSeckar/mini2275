@@ -49,8 +49,9 @@ std::string roster_digest(const rpc::MembershipSnapshot& snapshot) {
 MembershipCoordinator::MembershipCoordinator(std::string run, rpc::Member local,
         std::size_t count, std::size_t block_size,
         std::chrono::steady_clock::time_point deadline) : deadline_(deadline) {
-    if (count == 0 || count > 64 || block_size < 16 || block_size > 64ULL*1024*1024)
-        invalid("expected processes must be 1..64 and block size 16 bytes..64 MiB");
+    if (count == 0 || count > 64 ||
+        (block_size != 0 && (block_size < 16 || block_size > 64ULL*1024*1024)) )
+        invalid("expected processes must be 1..64 and block size must be 0 or 16 bytes..64 MiB");
     state_.set_run_id(std::move(run)); state_.set_protocol_version(1);
     state_.set_expected_processes(static_cast<std::uint32_t>(count));
     state_.set_block_size(block_size); local.set_rank(0);

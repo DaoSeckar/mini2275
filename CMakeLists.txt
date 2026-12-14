@@ -113,6 +113,11 @@ if(PGASLITE_BUILD_TESTS)
     add_test(NAME pgaslite_process_state_tests COMMAND pgaslite_process_state_tests)
     set_tests_properties(pgaslite_process_state_tests PROPERTIES TIMEOUT 30)
 
+    add_executable(pgaslite_metrics_tests tests/metrics_tests.cpp)
+    target_link_libraries(pgaslite_metrics_tests PRIVATE pgaslite::pgaslite)
+    add_test(NAME pgaslite_metrics_tests COMMAND pgaslite_metrics_tests)
+    set_tests_properties(pgaslite_metrics_tests PROPERTIES TIMEOUT 30)
+
     if(NOT WIN32)
         add_executable(pgaslite_api_tests tests/api_tests.cpp)
         target_link_libraries(pgaslite_api_tests PRIVATE pgaslite::pgaslite)
@@ -144,6 +149,9 @@ if(PGASLITE_BUILD_EXAMPLES)
     add_executable(pgaslite_api_demo examples/api_demo.cpp)
     target_link_libraries(pgaslite_api_demo PRIVATE pgaslite::pgaslite)
 
+    add_executable(pgaslite_indexing_demo examples/indexing_demo.cpp)
+    target_link_libraries(pgaslite_indexing_demo PRIVATE pgaslite::pgaslite)
+
     add_executable(pgaslite_net_owner examples/net_owner.cpp)
     pgaslite_use_internals(pgaslite_net_owner)
 
@@ -155,6 +163,10 @@ include(GNUInstallDirs)
 if(PGASLITE_BUILD_TESTS AND PGASLITE_BUILD_EXAMPLES)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME pgaslite_indexing_smoke
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/indexing_smoke.py"
+                    $<TARGET_FILE:pgaslite_indexing_demo>)
+        set_tests_properties(pgaslite_indexing_smoke PROPERTIES TIMEOUT 180)
         add_test(NAME pgaslite_lan_startup_tests
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/lan_startup_tests.py"
                     $<TARGET_FILE:pgaslite_lan_demo>)

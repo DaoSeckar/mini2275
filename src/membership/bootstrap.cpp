@@ -106,6 +106,8 @@ public:
         if (!valid_lan_ipv4(config.lan_ip, config.allow_loopback) ||
             !config.membership_port || !config.data_port || config.membership_port == config.data_port ||
             config.startup_timeout.count() <= 0 || config.rpc_timeout.count() <= 0 ||
+            (config.create_default_blocks &&
+             (config.block_size < 16 || config.block_size > 64ULL * 1024ULL * 1024ULL)) ||
             (!config.coordinator && (!valid_lan_ipv4(config.bootstrap_ip, config.allow_loopback) ||
                                      !config.bootstrap_port)))
             throw Error(ErrorCode::invalid, "explicit IPv4 LAN addresses, distinct ports and positive timeouts required");
@@ -164,6 +166,11 @@ public:
             result.run_id = snapshot.run_id(); result.roster_digest = snapshot.roster_digest();
             result.runtime.bind_address = config.lan_ip;
             result.runtime.rpc_timeout = config.rpc_timeout;
+            result.runtime.create_default_blocks = config.create_default_blocks;
+            result.runtime.max_total_block_bytes = config.max_total_block_bytes;
+            result.runtime.device_identifier = config.device_identifier;
+            result.runtime.metrics_interval = config.metrics_interval;
+            result.runtime.metrics_sink = config.metrics_sink;
             bool found = false;
             for (int i = 0; i < snapshot.members_size(); ++i) {
                 const auto& m = snapshot.members(i);
@@ -192,10 +199,12 @@ public:
             }
             call([&](grpc::ClientContext& ctx, Snapshot& out) { return stub->Ready(&ctx, request, &out); });
             wait_phase(request, Snapshot::RUNNING);
-            for (std::size_t rank = 0; rank < result.runtime.peers.size(); ++rank) {
-                remaining();
-                result.blocks.push_back(register_block("process/" + std::to_string(rank) + "/memory",
-                    static_cast<std::size_t>(snapshot.block_size()), rank));
+            if (config.create_default_blocks) {
+                for (std::size_t rank = 0; rank < result.runtime.peers.size(); ++rank) {
+                    remaining();
+                    result.blocks.push_back(register_block("process/" + std::to_string(rank) + "/memory",
+                        static_cast<std::size_t>(snapshot.block_size()), rank));
+                }
             }
             return result;
         } catch (const std::exception& e) {

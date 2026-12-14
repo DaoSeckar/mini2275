@@ -1,4 +1,6 @@
 /build/
+/data/
+/results/
 /build-vcpkg/
 /cmake-build-*/
 /README2.md

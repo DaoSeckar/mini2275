@@ -2,6 +2,7 @@
 
 #include "pgaslite/pgaslite.hpp"
 #include <functional>
+#include <limits>
 #include <memory>
 
 namespace pgaslite {
@@ -15,6 +16,11 @@ struct BootstrapConfig {
     std::uint16_t bootstrap_port = 7400;
     std::size_t expected_processes = 1; // p0 only, includes itself.
     std::size_t block_size = 4096;      // p0 only, one block per process.
+    bool create_default_blocks = true;
+    std::size_t max_total_block_bytes = std::numeric_limits<std::size_t>::max();
+    std::string device_identifier;
+    std::chrono::milliseconds metrics_interval{1000};
+    std::function<void(const MetricsRecord&)> metrics_sink;
     std::chrono::milliseconds startup_timeout{120000};
     std::chrono::milliseconds rpc_timeout{5000};
     bool allow_loopback = false;       // Explicit local-test opt-in.
